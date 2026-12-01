@@ -1,15 +1,17 @@
 """mBuild packing module: a wrapper for PACKMOL.
 
-http://leandro.iqm.unicamp.br/m3g/packmol/home.shtml
+https://m3g.github.io/Packmol.jl/stable/
 """
 
 import logging
 import os
+import re
 import shutil
 import sys
 import tempfile
+from functools import lru_cache
 from itertools import zip_longest
-from subprocess import PIPE, Popen
+from subprocess import DEVNULL, PIPE, Popen
 
 import numpy as np
 
@@ -23,14 +25,15 @@ __all__ = ["fill_box", "fill_region", "fill_sphere", "solvate"]
 logger = logging.getLogger(__name__)
 
 PACKMOL = shutil.which("packmol")
+# The version of PACKMOL required (`fix_orientation`; PACKMOL.jl, >= 100)
+PACKMOL_MIN_VERSION = (100, 3, 0)
 PACKMOL_HEADER = """
 tolerance {0:.16f}
 filetype xyz
 output {1}
 seed {2}
-sidemax {3}
+{3}
 {4}
-{5}
 """
 
 PACKMOL_SOLUTE = """
@@ -58,9 +61,7 @@ end structure
 """
 
 PACKMOL_CONSTRAIN = """
-constrain_rotation x 0. 0.
-constrain_rotation y 0. 0.
-constrain_rotation z 0. 0.
+fix_orientation
 """
 
 
@@ -83,14 +84,14 @@ def check_packmol_args(custom_args):
         "seed",
         "sidemax",
     ]
-    default_args = ["tolerance", "seed", "sidemax"]
+    default_args = ["tolerance", "seed"]
     for key in custom_args:
         if key not in allowed_args:
             raise ValueError(
                 f"PACKMOL argument {key} is not usable in `packmol_args`. "
                 f"Availble arguments that can be set are {allowed_args}."
                 "Only file-level arguments can be set with `packmol_args`."
-                "See https://m3g.github.io/packmol/userguide.shtml#run"
+                "See https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/"
             )
         if key in default_args:
             logger.info(
@@ -109,7 +110,7 @@ def fill_box(
     density=None,
     overlap=0.2,
     seed=12345,
-    sidemax=100.0,
+    sidemax=None,
     edge=0.2,
     compound_ratio=None,
     aspect_ratio=None,
@@ -161,10 +162,9 @@ def fill_box(
         Minimum separation between atoms of different molecules.
     seed : int, default=12345
         Random seed to be passed to PACKMOL.
-    sidemax : float, optional, default=100.0
-        Needed to build an initial approximation of the molecule distribution in
-        PACKMOL. All system coordinates must fit with in +/- sidemax, so
-        increase sidemax accordingly to your final box size.
+    sidemax : float, optional, default=None
+        Deprecated, and ignored: PACKMOL (>= 100) does not need a bound on the
+        coordinates of the system.
     edge : float, units nm, default=0.2
         Buffer at the edge of the box to not place molecules. This is necessary
         in some systems because PACKMOL does not account for periodic boundary
@@ -196,7 +196,7 @@ def fill_box(
         for seed and tolerance are specified by the function parameters
         seed and overlap.
         Other command options can be found in the PACKMOL userguide:
-        http://www.ime.unicamp.br/~martinez/packmol/userguide.shtml
+        https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/
     decimals : int, default 3
         The number of decimals to write atomic coordinates to in xyz file
         when processing molecules packed by packmol. Higher precision, such as
@@ -225,10 +225,10 @@ def fill_box(
     The following PACKMOL arguments should be specified
     by the mbuild.packing method's parameters:
 
-    "tolerance", "seed", "sidemax"
+    "tolerance", "seed"
 
     See the PACKMOL documentation for detailed explanations of these arguments:
-        http://www.ime.unicamp.br/~martinez/packmol/userguide.shtml
+        https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/
 
     Returns
     -------
@@ -236,6 +236,7 @@ def fill_box(
     """
     # check that the user has the PACKMOL binary on their PATH
     _check_packmol(PACKMOL)
+    _warn_sidemax(sidemax)
 
     arg_count = 3 - [n_compounds, box, density].count(None)
     if arg_count != 2:
@@ -355,7 +356,7 @@ def fill_box(
             pbc_arg = ""
             periodicity = (False, False, False)
         input_text = PACKMOL_HEADER.format(
-            overlap, filled_xyz.name, seed, sidemax * 10, packmol_commands, pbc_arg
+            overlap, filled_xyz.name, seed, packmol_commands, pbc_arg
         )
         for comp, m_compounds, rotate in zip(compound, n_compounds, fix_orientation):
             m_compounds = int(m_compounds)
@@ -396,7 +397,7 @@ def fill_region(
     overlap=0.2,
     bounds=None,
     seed=12345,
-    sidemax=100.0,
+    sidemax=None,
     edge=0.2,
     fix_orientation=False,
     temp_file=None,
@@ -418,10 +419,9 @@ def fill_region(
         Minimum separation between atoms of different molecules.
     seed : int, default=12345
         Random seed to be passed to PACKMOL.
-    sidemax : float, optional, default=100.0
-        Needed to build an initial approximation of the molecule distribution in
-        PACKMOL. All system coordinates must fit with in +/- sidemax, so
-        increase sidemax accordingly to your final box size.
+    sidemax : float, optional, default=None
+        Deprecated, and ignored: PACKMOL (>= 100) does not need a bound on the
+        coordinates of the system.
     edge : float, units nm, default=0.2
         Buffer at the edge of the region to not place molecules. This is
         necessary in some systems because PACKMOL does not account for periodic
@@ -453,7 +453,7 @@ def fill_region(
         for seed and tolerance are specified by the function parameters
         seed and overlap.
         Other command options can be found in the PACKMOL userguide:
-        http://www.ime.unicamp.br/~martinez/packmol/userguide.shtml
+        https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/
 
     Notes
     -----
@@ -477,10 +477,10 @@ def fill_region(
     The following PACKMOL arguments should be specified
     by the mbuild.packing method's parameters:
 
-    "tolerance", "seed", "sidemax"
+    "tolerance", "seed"
 
     See the PACKMOL documentation for detailed explanations of these arguments:
-        http://www.ime.unicamp.br/~martinez/packmol/userguide.shtml
+        https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/
 
     Returns
     -------
@@ -493,6 +493,7 @@ def fill_region(
     """
     # check that the user has the PACKMOL binary on their PATH
     _check_packmol(PACKMOL)
+    _warn_sidemax(sidemax)
     if not isinstance(compound, (list, set)):
         compound = [compound]
     if not isinstance(n_compounds, (list, set)):
@@ -571,7 +572,7 @@ def fill_region(
     compound_xyz_list = list()
     try:
         input_text = PACKMOL_HEADER.format(
-            overlap, filled_xyz.name, seed, sidemax * 10, packmol_commands, ""
+            overlap, filled_xyz.name, seed, packmol_commands, ""
         )
         for comp, m_compounds, rotate, items_n in zip(
             compound, n_compounds, fix_orientation, container
@@ -627,7 +628,7 @@ def fill_sphere(
     density=None,
     overlap=0.2,
     seed=12345,
-    sidemax=100.0,
+    sidemax=None,
     edge=0.2,
     compound_ratio=None,
     fix_orientation=False,
@@ -660,10 +661,9 @@ def fill_sphere(
         Minimum separation between atoms of different molecules.
     seed : int, default=12345
         Random seed to be passed to PACKMOL.
-    sidemax : float, optional, default=100.0
-        Needed to build an initial approximation of the molecule distribution in
-        PACKMOL. All system coordinates must fit with in +/- sidemax, so
-        increase sidemax accordingly to your final sphere size
+    sidemax : float, optional, default=None
+        Deprecated, and ignored: PACKMOL (>= 100) does not need a bound on the
+        coordinates of the system.
     edge : float, units nm, default=0.2
         Buffer at the edge of the sphere to not place molecules. This is
         necessary in some systems because PACKMOL does not account for periodic
@@ -692,7 +692,7 @@ def fill_sphere(
         for seed and tolerance are specified by the function parameters
         seed and overlap.
         Other command options can be found in the PACKMOL userguide:
-        http://www.ime.unicamp.br/~martinez/packmol/userguide.shtml
+        https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/
 
     Notes
     -----
@@ -716,16 +716,17 @@ def fill_sphere(
     The following PACKMOL arguments should be specified
     by the mbuild.packing method's parameters:
 
-    "tolerance", "seed", "sidemax"
+    "tolerance", "seed"
 
     See the PACKMOL documentation for detailed explanations of these arguments:
-        http://www.ime.unicamp.br/~martinez/packmol/userguide.shtml
+        https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/
 
     Returns
     -------
     filled : mb.Compound
     """
     _check_packmol(PACKMOL)
+    _warn_sidemax(sidemax)
 
     arg_count = 2 - [n_compounds, density].count(None)
     if arg_count != 1:
@@ -814,7 +815,7 @@ def fill_sphere(
     compound_xyz_list = list()
     try:
         input_text = PACKMOL_HEADER.format(
-            overlap, filled_xyz.name, seed, sidemax * 10, packmol_commands, ""
+            overlap, filled_xyz.name, seed, packmol_commands, ""
         )
         for comp, m_compounds, rotate in zip(compound, n_compounds, fix_orientation):
             m_compounds = int(m_compounds)
@@ -857,7 +858,7 @@ def solvate(
     use_pbc=False,
     overlap=0.2,
     seed=12345,
-    sidemax=100.0,
+    sidemax=None,
     edge=0.2,
     fix_orientation=False,
     temp_file=None,
@@ -886,10 +887,9 @@ def solvate(
         Minimum separation between atoms of different molecules.
     seed : int, default=12345
         Random seed to be passed to PACKMOL.
-    sidemax : float, optional, default=100.0
-        Needed to build an initial approximation of the molecule distribution in
-        PACKMOL. All system coordinates must fit with in +/- sidemax, so
-        increase sidemax accordingly to your final box size
+    sidemax : float, optional, default=None
+        Deprecated, and ignored: PACKMOL (>= 100) does not need a bound on the
+        coordinates of the system.
     edge : float, units nm, default=0.2
         Buffer at the edge of the box to not place molecules. This is necessary
         in some systems because PACKMOL does not account for periodic boundary
@@ -916,7 +916,7 @@ def solvate(
         for seed and tolerance are specified by the function parameters
         seed and overlap.
         Other command options can be found in the PACKMOL userguide:
-        http://www.ime.unicamp.br/~martinez/packmol/userguide.shtml
+        https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/
 
     Notes
     -----
@@ -940,10 +940,10 @@ def solvate(
     The following PACKMOL arguments should be specified
     by the mbuild.packing method's parameters:
 
-    "tolerance", "seed", "sidemax"
+    "tolerance", "seed"
 
     See the PACKMOL documentation for detailed explanations of these arguments:
-        http://www.ime.unicamp.br/~martinez/packmol/userguide.shtml
+        https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/
 
     Returns
     -------
@@ -951,6 +951,7 @@ def solvate(
     """
     # check that the user has the PACKMOL binary on their PATH
     _check_packmol(PACKMOL)
+    _warn_sidemax(sidemax)
 
     (box, min_tmp, max_tmp) = _validate_box(box)
     if not isinstance(solvent, (list, set)):
@@ -1007,7 +1008,7 @@ def solvate(
             periodicity = (False, False, False)
         solute.save(solute_xyz.name, overwrite=True)
         input_text = PACKMOL_HEADER.format(
-            overlap, solvated_xyz.name, seed, sidemax * 10, packmol_commands, pbc_arg
+            overlap, solvated_xyz.name, seed, packmol_commands, pbc_arg
         ) + PACKMOL_SOLUTE.format(solute_xyz.name, *center_solute.tolist())
 
         for solv, m_solvent, rotate in zip(solvent, n_solvent, fix_orientation):
@@ -1223,6 +1224,15 @@ def _run_packmol(input_text, filled_xyz, temp_file, packmol_file):
         shutil.copyfile(filled_xyz.name, temp_file)
 
 
+def _warn_sidemax(sidemax):
+    """Warn that `sidemax` is deprecated."""
+    if sidemax is not None:
+        logger.warning(
+            "The `sidemax` argument is deprecated and ignored: PACKMOL (>= 100) "
+            "does not need a bound on the coordinates of the system."
+        )
+
+
 def _check_packmol(PACKMOL):  # pragma: no cover
     if not PACKMOL:
         msg = "Packmol not found."
@@ -1232,3 +1242,34 @@ def _check_packmol(PACKMOL):  # pragma: no cover
                 "packmol.exe is on the path."
             )
         raise IOError(msg)
+    version = _packmol_version(PACKMOL)
+    if version is None or version < PACKMOL_MIN_VERSION:
+        found = "an older version" if version is None else ".".join(map(str, version))
+        raise IOError(
+            "mBuild requires PACKMOL >= {} (found {}, at {}).".format(
+                ".".join(map(str, PACKMOL_MIN_VERSION)), found, PACKMOL
+            )
+        )
+
+
+@lru_cache(maxsize=None)
+def _packmol_version(packmol):  # pragma: no cover
+    """Return the version of the PACKMOL executable, or None if not found."""
+    # stdin is empty: versions without --version (< 100) read the input from it
+    proc = Popen(
+        [packmol, "--version"],
+        stdin=DEVNULL,
+        stdout=PIPE,
+        stderr=PIPE,
+        universal_newlines=True,
+    )
+    out, _ = proc.communicate(timeout=60)
+    return _parse_packmol_version(out)
+
+
+def _parse_packmol_version(text):
+    """Parse the output of `packmol --version` into a tuple of integers."""
+    match = re.search(r"packmol (\d+)\.(\d+)\.(\d+)", text)
+    if match is None:
+        return None
+    return tuple(int(v) for v in match.groups())

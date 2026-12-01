@@ -519,7 +519,6 @@ class TestPacking(BaseTest):
         [
             dict(tolerance=0.2),
             dict(seed=42),
-            dict(sidemax=2.0),
         ],
     )
     def test_packmol_args_default(self, args, caplog):
@@ -573,39 +572,21 @@ class TestPacking(BaseTest):
         butane.remove(butane[-1])
         mb.fill_box(butane, n_compounds=10, density=1)
 
-    def test_sidemax(self):
+    def test_sidemax_deprecated(self, caplog):
         from mbuild.lib.molecules import Methane
 
         ch4 = Methane()
-        # With default sidemax
-        box_of_methane = mb.fill_box(
-            ch4, box=[20, 20, 20], n_compounds=500, sidemax=10.0
-        )
-        sphere_of_methane = mb.fill_sphere(
-            ch4, sphere=[20, 20, 20, 20], n_compounds=500, sidemax=10.0
-        )
-        assert all(np.asarray(box_of_methane.get_boundingbox().lengths) < [11, 11, 11])
-        assert all(
-            np.asarray(sphere_of_methane.get_boundingbox().lengths) < [21, 21, 21]
-        )
+        with caplog.at_level(logging.WARNING, logger="mbuild"):
+            mb.fill_box(ch4, box=[2, 2, 2], n_compounds=10, sidemax=10.0)
+        assert "The `sidemax` argument is deprecated" in caplog.text
 
-        # With adjusted sidemax
-        big_box_of_methane = mb.fill_box(
-            ch4, box=[120, 120, 120], n_compounds=500, sidemax=20.0
-        )
-        big_sphere_of_methane = mb.fill_sphere(
-            ch4,
-            sphere=[120, 120, 120, 120],
-            n_compounds=500,
-            sidemax=20.0,
-        )
+    def test_parse_packmol_version(self):
+        from mbuild.packing import _parse_packmol_version
 
-        assert all(
-            np.asarray(big_box_of_methane.get_boundingbox().lengths) > [10, 10, 10]
-        )
-        assert all(
-            np.asarray(big_sphere_of_methane.get_boundingbox().lengths) > [14, 14, 14]
-        )
+        assert _parse_packmol_version("packmol 100.3.0\n") == (100, 3, 0)
+        assert _parse_packmol_version("packmol 100.10.2-DEV\n") == (100, 10, 2)
+        # PACKMOL < 100 has no --version: it prints its header
+        assert _parse_packmol_version("####\n  PACKMOL - Packing optimization") is None
 
     def test_box_edge(self, h2o, methane):
         system_box = mb.Box(lengths=(1.8, 1.8, 1.8))
@@ -626,10 +607,9 @@ class TestPacking(BaseTest):
         edge = 0.2
         bounds = [2, 2, 2, 1]
         sphere = mb.fill_sphere(compound=h2o, n_compounds=120, sphere=bounds, edge=edge)
-        target_diameter = (bounds[3] - edge) * 2
-        assert np.allclose(
-            sphere.maxs - sphere.mins, np.array([target_diameter] * 3), atol=0.1
-        )
+        # the farthest particle from the center, at the radius minus the edge
+        max_radius = np.linalg.norm(sphere.xyz - np.array(bounds[:3]), axis=1).max()
+        assert np.isclose(max_radius, bounds[3] - edge, atol=0.05)
 
         solvated = mb.solvate(
             solvent=h2o,
