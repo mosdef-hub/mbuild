@@ -572,14 +572,6 @@ class TestPacking(BaseTest):
         butane.remove(butane[-1])
         mb.fill_box(butane, n_compounds=10, density=1)
 
-    def test_sidemax_deprecated(self, caplog):
-        from mbuild.lib.molecules import Methane
-
-        ch4 = Methane()
-        with caplog.at_level(logging.WARNING, logger="mbuild"):
-            mb.fill_box(ch4, box=[2, 2, 2], n_compounds=10, sidemax=10.0)
-        assert "The `sidemax` argument is deprecated" in caplog.text
-
     def test_parse_packmol_version(self):
         from mbuild.packing import _parse_packmol_version
 

@@ -82,7 +82,6 @@ def check_packmol_args(custom_args):
         "short_tol_scale",  # float
         "tolerance",
         "seed",
-        "sidemax",
     ]
     default_args = ["tolerance", "seed"]
     for key in custom_args:
@@ -110,7 +109,6 @@ def fill_box(
     density=None,
     overlap=0.2,
     seed=12345,
-    sidemax=None,
     edge=0.2,
     compound_ratio=None,
     aspect_ratio=None,
@@ -162,9 +160,6 @@ def fill_box(
         Minimum separation between atoms of different molecules.
     seed : int, default=12345
         Random seed to be passed to PACKMOL.
-    sidemax : float, optional, default=None
-        Deprecated, and ignored: PACKMOL (>= 100) does not need a bound on the
-        coordinates of the system.
     edge : float, units nm, default=0.2
         Buffer at the edge of the box to not place molecules. This is necessary
         in some systems because PACKMOL does not account for periodic boundary
@@ -236,7 +231,6 @@ def fill_box(
     """
     # check that the user has the PACKMOL binary on their PATH
     _check_packmol(PACKMOL)
-    _warn_sidemax(sidemax)
 
     arg_count = 3 - [n_compounds, box, density].count(None)
     if arg_count != 2:
@@ -397,7 +391,6 @@ def fill_region(
     overlap=0.2,
     bounds=None,
     seed=12345,
-    sidemax=None,
     edge=0.2,
     fix_orientation=False,
     temp_file=None,
@@ -419,9 +412,6 @@ def fill_region(
         Minimum separation between atoms of different molecules.
     seed : int, default=12345
         Random seed to be passed to PACKMOL.
-    sidemax : float, optional, default=None
-        Deprecated, and ignored: PACKMOL (>= 100) does not need a bound on the
-        coordinates of the system.
     edge : float, units nm, default=0.2
         Buffer at the edge of the region to not place molecules. This is
         necessary in some systems because PACKMOL does not account for periodic
@@ -493,7 +483,6 @@ def fill_region(
     """
     # check that the user has the PACKMOL binary on their PATH
     _check_packmol(PACKMOL)
-    _warn_sidemax(sidemax)
     if not isinstance(compound, (list, set)):
         compound = [compound]
     if not isinstance(n_compounds, (list, set)):
@@ -628,7 +617,6 @@ def fill_sphere(
     density=None,
     overlap=0.2,
     seed=12345,
-    sidemax=None,
     edge=0.2,
     compound_ratio=None,
     fix_orientation=False,
@@ -661,9 +649,6 @@ def fill_sphere(
         Minimum separation between atoms of different molecules.
     seed : int, default=12345
         Random seed to be passed to PACKMOL.
-    sidemax : float, optional, default=None
-        Deprecated, and ignored: PACKMOL (>= 100) does not need a bound on the
-        coordinates of the system.
     edge : float, units nm, default=0.2
         Buffer at the edge of the sphere to not place molecules. This is
         necessary in some systems because PACKMOL does not account for periodic
@@ -726,7 +711,6 @@ def fill_sphere(
     filled : mb.Compound
     """
     _check_packmol(PACKMOL)
-    _warn_sidemax(sidemax)
 
     arg_count = 2 - [n_compounds, density].count(None)
     if arg_count != 1:
@@ -858,7 +842,6 @@ def solvate(
     use_pbc=False,
     overlap=0.2,
     seed=12345,
-    sidemax=None,
     edge=0.2,
     fix_orientation=False,
     temp_file=None,
@@ -887,9 +870,6 @@ def solvate(
         Minimum separation between atoms of different molecules.
     seed : int, default=12345
         Random seed to be passed to PACKMOL.
-    sidemax : float, optional, default=None
-        Deprecated, and ignored: PACKMOL (>= 100) does not need a bound on the
-        coordinates of the system.
     edge : float, units nm, default=0.2
         Buffer at the edge of the box to not place molecules. This is necessary
         in some systems because PACKMOL does not account for periodic boundary
@@ -951,7 +931,6 @@ def solvate(
     """
     # check that the user has the PACKMOL binary on their PATH
     _check_packmol(PACKMOL)
-    _warn_sidemax(sidemax)
 
     (box, min_tmp, max_tmp) = _validate_box(box)
     if not isinstance(solvent, (list, set)):
@@ -1222,15 +1201,6 @@ def _run_packmol(input_text, filled_xyz, temp_file, packmol_file):
 
     if temp_file is not None:
         shutil.copyfile(filled_xyz.name, temp_file)
-
-
-def _warn_sidemax(sidemax):
-    """Warn that `sidemax` is deprecated."""
-    if sidemax is not None:
-        logger.warning(
-            "The `sidemax` argument is deprecated and ignored: PACKMOL (>= 100) "
-            "does not need a bound on the coordinates of the system."
-        )
 
 
 def _check_packmol(PACKMOL):  # pragma: no cover
