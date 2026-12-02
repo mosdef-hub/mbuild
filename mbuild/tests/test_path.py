@@ -331,7 +331,10 @@ class TestRandomWalk(BaseTest):
     def test_include_compound(self):
         L = 3
         box = mb.fill_box(
-            compound=mb.load("C", smiles=True), n_compounds=20, box=[L, L, L]
+            compound=mb.load("C", smiles=True),
+            n_compounds=20,
+            box=[L, L, L],
+            overlap=0.25,
         )
         box.translate_to((0, 0, 0))
         vol_constraint = CuboidConstraint(Lx=L, center=(0, 0, 0))
