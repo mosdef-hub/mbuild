@@ -176,13 +176,20 @@ def fill_box(
     fix_orientation : bool or list of bools
         Specify that compounds should not be rotated when filling the box,
         default=False.
-    free_rotations : str, tuple of str, or list, default=None
-        Axes about which the compounds may rotate, keeping otherwise the
-        orientation they have (e.g. "z", "xz" or ("x", "z")): with "z", flat
-        compounds in the xy plane stay parallel to it, turning in the plane.
-        A list gives the axes of each compound (None for unconstrained
-        rotations). Not compatible with `fix_orientation` for the same
-        compound. Requires PACKMOL >= 100.4.0.
+    free_rotations : None, str, tuple of str, or list, default=None
+        Which rotations of the compounds are free during the packing:
+
+        * ``None`` (the default): all rotations are free, as when this
+          parameter is not given (unless `fix_orientation` is True).
+        * One or more axes, as ``"z"``, ``"xz"`` or ``("x", "z")``: the
+          compounds keep the orientation they have, except for rotations about
+          these axes, which are free. For example, with ``"z"``, flat compounds
+          lying in the xy plane stay parallel to it, turning only within it.
+        * A list with one of the values above per compound, e.g.
+          ``["z", None]``.
+
+        Cannot be combined with ``fix_orientation=True`` for the same compound.
+        Requires PACKMOL >= 100.4.0.
     temp_file : str, default=None
         File name to write PACKMOL raw output to.
     packmol_file : str, default=None,
@@ -432,13 +439,20 @@ def fill_region(
     fix_orientation : bool or list of bools
         Specify that compounds should not be rotated when filling the box,
         default=False.
-    free_rotations : str, tuple of str, or list, default=None
-        Axes about which the compounds may rotate, keeping otherwise the
-        orientation they have (e.g. "z", "xz" or ("x", "z")): with "z", flat
-        compounds in the xy plane stay parallel to it, turning in the plane.
-        A list gives the axes of each compound (None for unconstrained
-        rotations). Not compatible with `fix_orientation` for the same
-        compound. Requires PACKMOL >= 100.4.0.
+    free_rotations : None, str, tuple of str, or list, default=None
+        Which rotations of the compounds are free during the packing:
+
+        * ``None`` (the default): all rotations are free, as when this
+          parameter is not given (unless `fix_orientation` is True).
+        * One or more axes, as ``"z"``, ``"xz"`` or ``("x", "z")``: the
+          compounds keep the orientation they have, except for rotations about
+          these axes, which are free. For example, with ``"z"``, flat compounds
+          lying in the xy plane stay parallel to it, turning only within it.
+        * A list with one of the values above per compound, e.g.
+          ``["z", None]``.
+
+        Cannot be combined with ``fix_orientation=True`` for the same compound.
+        Requires PACKMOL >= 100.4.0.
     bounds : list-like of list-likes of floats [[min_x, min_y, min_z, max_x, max_y, max_z], ...], units nm, default=None
         Bounding(s) within box to pack compound(s). To pack within a bounding
         area that is not the full extent of the region, bounds are required.
@@ -682,13 +696,20 @@ def fill_sphere(
     fix_orientation : bool or list of bools
         Specify that compounds should not be rotated when filling the sphere,
         default=False.
-    free_rotations : str, tuple of str, or list, default=None
-        Axes about which the compounds may rotate, keeping otherwise the
-        orientation they have (e.g. "z", "xz" or ("x", "z")): with "z", flat
-        compounds in the xy plane stay parallel to it, turning in the plane.
-        A list gives the axes of each compound (None for unconstrained
-        rotations). Not compatible with `fix_orientation` for the same
-        compound. Requires PACKMOL >= 100.4.0.
+    free_rotations : None, str, tuple of str, or list, default=None
+        Which rotations of the compounds are free during the packing:
+
+        * ``None`` (the default): all rotations are free, as when this
+          parameter is not given (unless `fix_orientation` is True).
+        * One or more axes, as ``"z"``, ``"xz"`` or ``("x", "z")``: the
+          compounds keep the orientation they have, except for rotations about
+          these axes, which are free. For example, with ``"z"``, flat compounds
+          lying in the xy plane stay parallel to it, turning only within it.
+        * A list with one of the values above per compound, e.g.
+          ``["z", None]``.
+
+        Cannot be combined with ``fix_orientation=True`` for the same compound.
+        Requires PACKMOL >= 100.4.0.
     temp_file : str, default=None
         File name to write PACKMOL raw output to.
     packmol_file : str, default=None,
@@ -910,13 +931,20 @@ def solvate(
     fix_orientation : bool
         Specify if solvent should not be rotated when filling box,
         default=False.
-    free_rotations : str, tuple of str, or list, default=None
-        Axes about which the solvent molecules may rotate, keeping otherwise the
-        orientation they have (e.g. "z", "xz" or ("x", "z")): with "z", flat
-        solvent molecules in the xy plane stay parallel to it, turning in the plane.
-        A list gives the axes of each solvent (None for unconstrained
-        rotations). Not compatible with `fix_orientation` for the same
-        solvent. Requires PACKMOL >= 100.4.0.
+    free_rotations : None, str, tuple of str, or list, default=None
+        Which rotations of the solvent molecules are free during the packing:
+
+        * ``None`` (the default): all rotations are free, as when this
+          parameter is not given (unless `fix_orientation` is True).
+        * One or more axes, as ``"z"``, ``"xz"`` or ``("x", "z")``: the
+          solvent molecules keep the orientation they have, except for rotations about
+          these axes, which are free. For example, with ``"z"``, flat solvent molecules
+          lying in the xy plane stay parallel to it, turning only within it.
+        * A list with one of the values above per solvent, e.g.
+          ``["z", None]``.
+
+        Cannot be combined with ``fix_orientation=True`` for the same solvent.
+        Requires PACKMOL >= 100.4.0.
     temp_file : str, default=None
         File name to write PACKMOL raw output to.
     packmol_file : str, default=None,
@@ -1094,8 +1122,9 @@ def _orientation_lines(fix_orientation, free_rotations, n):
             or len(set(letters)) != len(letters)
         ):
             raise ValueError(
-                f"Invalid `free_rotations` axes: {axes!r}. Use some of x, y "
-                'and z, e.g. "z" or "xz".'
+                f"Invalid `free_rotations` value: {axes!r}. Give the free axes, "
+                'some of x, y and z (e.g. "z" or "xz"), or None (not the '
+                'string "None") for all rotations free.'
             )
         lines.append("free_rotations " + " ".join(letters))
     return lines
