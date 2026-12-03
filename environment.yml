@@ -4,7 +4,7 @@ channels:
 dependencies:
   - ele
   - numpy>=2.0,<2.6
-  - packmol>=100.3.0
+  - packmol>=100.4.0
   - cgsmiles>=1.0.2
   - gmso>=0.17
   - garnett>=0.7.1
