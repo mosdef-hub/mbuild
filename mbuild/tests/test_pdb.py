@@ -3,7 +3,12 @@ import pytest
 
 import mbuild as mb
 from mbuild.exceptions import MBuildError
-from mbuild.formats.pdb import _decode_index, _encode_index, pdb_residues
+from mbuild.formats.pdb import (
+    _decode_index,
+    _encode_index,
+    _parse_charge,
+    pdb_residues,
+)
 from mbuild.tests.base_test import BaseTest
 from mbuild.utils.io import get_fn, has_rdkit
 
@@ -345,3 +350,96 @@ class TestReadPDB(BaseTest):
         assert _decode_index("A0000", width=5) == 100000
         assert _decode_index(_encode_index(123456, 5), width=5) == 123456
         assert _decode_index("  42", width=4) == 42
+
+    @pytest.mark.skipif(not has_rdkit, reason="RDKit is not installed")
+    @pytest.mark.parametrize(
+        "smiles",
+        [
+            "CCO",
+            "c1ccccc1",
+            "CC(=O)[O-]",
+            "C[N+](C)(C)C",
+            "FC(Cl)(Br)I",
+            "CS(=O)(=O)O",
+            "OP(=O)(O)O",
+            "CC#N",
+        ],
+    )
+    def test_round_trip_box_of_molecules(self, smiles):
+        from rdkit import Chem
+
+        def fragment_smiles(compound):
+            mol = compound.to_rdkit()
+            Chem.SanitizeMol(mol)
+            fragments = Chem.GetMolFrags(mol, asMols=True)
+            return sorted(Chem.MolToSmiles(Chem.RemoveHs(f)) for f in fragments)
+
+        molecule = mb.load(smiles, smiles=True, backend="rdkit", seed=1)
+        box = mb.Compound()
+        for i in range(3):
+            copy = mb.clone(molecule)
+            copy.translate([1.0 * i, 0, 0])
+            box.add(copy)
+        box.save("first.pdb")
+        loaded = mb.load("first.pdb", backend="internal")
+        loaded.save("second.pdb")
+
+        with open("first.pdb") as first, open("second.pdb") as second:
+            assert first.read() == second.read()
+        assert (loaded.n_particles, loaded.n_bonds) == (box.n_particles, box.n_bonds)
+        assert [p.element for p in loaded.particles()] == [
+            p.element for p in box.particles()
+        ]
+        assert [p.formal_charge or 0 for p in loaded.particles()] == [
+            p.formal_charge or 0 for p in box.particles()
+        ]
+        assert np.allclose(loaded.xyz, box.xyz, atol=1e-4)
+        expected = Chem.MolToSmiles(Chem.MolFromSmiles(smiles))
+        assert fragment_smiles(loaded) == fragment_smiles(box) == [expected] * 3
+
+    def test_round_trip_with_ports(self, ch2):
+        ch2.save("ports.pdb", include_ports=True)
+        port_lines = [
+            line for line in _records("ports.pdb", "HETATM") if line[17:20] == "PRT"
+        ]
+        assert {line[76:78] for line in port_lines} == {"EP"}
+
+        loaded = mb.load("ports.pdb", backend="internal")
+        written = list(ch2.particles(include_ports=True))
+        assert loaded.n_particles == len(written)
+        assert np.allclose(loaded.xyz, [p.pos for p in written], atol=1e-4)
+        ports = [p for p in loaded.particles() if p.name.startswith("VS")]
+        assert len(ports) == len(port_lines)
+        assert all(p.element is None for p in ports)
+
+    def test_conect_after_models(self, ethane):
+        ethane.save("ethane.pdb")
+        atoms = _records("ethane.pdb", "HETATM")
+        conect = _records("ethane.pdb", "CONECT")
+        model = ["MODEL        1\n", *atoms, "ENDMDL\n"]
+        second_model = ["MODEL        2\n", *atoms, "ENDMDL\n"]
+        for name, models in (("one.pdb", model), ("two.pdb", model + second_model)):
+            with open(name, "w") as f:
+                f.writelines(models + conect + ["END\n"])
+            loaded = mb.load(name, backend="internal")
+            assert (loaded.n_particles, loaded.n_bonds) == (8, 7)
+
+    @pytest.mark.parametrize(
+        "text, charge",
+        [("1-", -1), ("2+", 2), ("+1", 1), ("-1", -1), ("0", 0), ("  ", None)],
+    )
+    def test_charge_column(self, text, charge):
+        assert _parse_charge(text) == charge
+
+    def test_unreadable_charge_warns(self, caplog):
+        assert _parse_charge("1") is None
+        assert "is not read" in caplog.text
+
+    def test_blank_element_is_not_guessed(self):
+        with open("bead.pdb", "w") as f:
+            f.write(
+                "HETATM    1  VS1 PRT     1       0.000   0.000   0.000"
+                "  1.00  0.00\nEND\n"
+            )
+        (particle,) = mb.load("bead.pdb", backend="internal").particles()
+        assert particle.element is None

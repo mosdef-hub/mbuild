@@ -1,6 +1,7 @@
 """Read and write mBuild Compounds as PDB files."""
 
 import logging
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from itertools import groupby
@@ -44,7 +45,7 @@ def write_pdb(compound, filename, residues=None, box=None, include_ports=False):
         and if that is None too, no CRYST1 record is written.
     include_ports : bool, optional, default=False
         Write the particles of ports, as atoms named ``VS`` in a residue
-        named ``PRT``.
+        named ``PRT``, with ``EP`` in the element columns.
 
     Notes
     -----
@@ -200,12 +201,12 @@ def read_pdb(filename, compound=None, coords_only=False, infer_hierarchy=True):
     chain ID or a TER record. Residue numbers, insertion codes and chain IDs
     are stored in ``residue_number``, ``insertion_code`` and ``chain_id``.
 
-    Elements are read from columns 77-78, or from the first letter of the atom
-    name when those columns are blank, and formal charges from columns 79-80.
+    Elements are read from columns 77-78, and particles with no element there
+    get none; formal charges are read from columns 79-80.
     Bonds are read from CONECT records; a bond listed two or three times is a
     double or triple bond. Bonds that are not listed, such as those within
-    standard residues, are not added. Only the first model is read, and only
-    the first alternate location of each residue is kept.
+    standard residues, are not added. Only the atoms of the first model are
+    read, and only the first alternate location of each residue is kept.
     """
     with open(filename) as f:
         chains, bond_orders, box = _read_records(f)
@@ -543,7 +544,8 @@ def _atom_line(serial, particle, residue):
     """
     name = residue.atom_names[particle]
     if particle.port_particle:
-        symbol, charge = "", ""
+        # EP marks a massless extra particle, with no element (OpenMM's code)
+        symbol, charge = "EP", ""
     else:
         symbol = particle.element.symbol.upper() if particle.element else ""
         charge = _charge_field(particle.formal_charge)
@@ -644,7 +646,7 @@ class _AtomRecord:
                 [float(line[30:38]), float(line[38:46]), float(line[46:54])]
             )
             / 10,
-            element=_parse_element(line[76:78], atom_name=line[12:16]),
+            element=_parse_element(line[76:78]),
             formal_charge=_parse_charge(line[78:80]),
         )
 
@@ -676,21 +678,27 @@ class _AtomRecord:
 
 
 def _read_records(lines):
-    """Read the atoms, bonds and box of the first model of a PDB file.
+    """Read the atoms, bonds and box of a PDB file.
 
-    Returns the atoms as a list of chains, each a list of ``_AtomRecord``,
-    the bond orders keyed by pairs of atom serials, and the box (or None).
-    A chain ends at a TER record or where the chain ID changes.
+    Returns the atoms of the first model as a list of chains, each a list of
+    ``_AtomRecord``, the bond orders keyed by pairs of atom serials, and the
+    box (or None). A chain ends at a TER record or where the chain ID changes.
+    CONECT and CRYST1 records are read from the whole file, since they follow
+    the models.
     """
     chains = [[]]
+    first_model_read = False
     times_listed = {}  # (atom serial, bonded atom serial) -> count
     box = None
     for line in lines:
         record_name = line[:6].strip()
         if record_name == "ENDMDL":
-            break
+            first_model_read = True
         elif record_name == "CRYST1":
             box = _parse_cryst1(line)
+        elif first_model_read:
+            if record_name == "CONECT":
+                _count_conect(line, times_listed)
         elif record_name in ("ATOM", "HETATM"):
             atom = _AtomRecord.from_line(line)
             current_chain = chains[-1]
@@ -700,15 +708,20 @@ def _read_records(lines):
         elif record_name == "TER":
             chains.append([])
         elif record_name == "CONECT":
-            serial = _decode_index(line[6:11], width=5)
-            # Up to four bonded atoms, in columns 12-31
-            for start in (11, 16, 21, 26):
-                columns = line[start : start + 5]
-                if columns.strip():
-                    key = (serial, _decode_index(columns, width=5))
-                    times_listed[key] = times_listed.get(key, 0) + 1
+            _count_conect(line, times_listed)
     chains = [chain for chain in chains if chain]
     return chains, _bond_orders_from_conect(times_listed), box
+
+
+def _count_conect(line, times_listed):
+    """Count each (atom serial, bonded atom serial) pair of a CONECT record."""
+    serial = _decode_index(line[6:11], width=5)
+    # Up to four bonded atoms, in columns 12-31
+    for start in (11, 16, 21, 26):
+        columns = line[start : start + 5]
+        if columns.strip():
+            key = (serial, _decode_index(columns, width=5))
+            times_listed[key] = times_listed.get(key, 0) + 1
 
 
 def _bond_orders_from_conect(times_listed):
@@ -759,15 +772,9 @@ def _parse_cryst1(line):
     return Box(lengths=np.array(lengths) / 10, angles=angles)
 
 
-def _parse_element(symbol_field, atom_name):
-    """Return the element in columns 77-78, or else the one the name starts with.
-
-    Atom names begin with their element symbol, possibly after a digit, as
-    in " CA " or "1HB ". Returns None when no element is found.
-    """
+def _parse_element(symbol_field):
+    """Return the element in columns 77-78, or None if they hold no element."""
     symbol = symbol_field.strip()
-    if not symbol:
-        symbol = next((c for c in atom_name if c.isalpha()), "")
     if not symbol:
         return None
     try:
@@ -777,11 +784,22 @@ def _parse_element(symbol_field, atom_name):
 
 
 def _parse_charge(columns):
-    """Return the formal charge in columns 79-80, written like "1-" or "2+"."""
+    """Return the formal charge in columns 79-80, or None if they are blank.
+
+    The PDB format writes charges like "1-" or "2+"; "+1", "-1" and "0" are
+    read too. Anything else is reported and read as None.
+    """
     text = columns.strip()
     if not text:
         return None
-    magnitude, sign = int(text[:-1]), text[-1]
+    if text == "0":
+        return 0
+    match = re.fullmatch(r"(\d)([+-])|([+-])(\d)", text)
+    if match is None:
+        logger.warning(f"Formal charge {text!r} in columns 79-80 is not read.")
+        return None
+    magnitude = int(match.group(1) or match.group(4))
+    sign = match.group(2) or match.group(3)
     return -magnitude if sign == "-" else magnitude
 
 
