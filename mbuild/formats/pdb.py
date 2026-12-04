@@ -215,56 +215,9 @@ def read_pdb(filename, compound=None, coords_only=False, infer_hierarchy=True):
     with open(filename) as f:
         chains, bond_orders, box = _read_records(f)
     chains = _keep_first_alt_locs(chains)
-
-    if compound is not None and coords_only:
-        atoms = [atom for chain in chains for atom in chain]
-        particles = list(compound.particles())
-        if len(atoms) != len(particles):
-            raise ValueError(
-                f"Number of atoms in {filename} ({len(atoms)}) does not "
-                f"match {compound} ({len(particles)})."
-            )
-        for particle, atom in zip(particles, atoms):
-            particle.pos = atom.position
-        return compound
-
-    if compound is None:
-        compound = mb.Compound()
-    particle_of = {}  # atom serial -> the Particle made for it
-    chain_compounds = []
-    for chain in chains:
-        if len(chains) > 1:
-            chain_compound = mb.Compound()
-            chain_compounds.append(chain_compound)
-        else:
-            chain_compound = compound
-        chain_compound.chain_id = chain[0].chain_id or None
-
-        residue_compounds = []
-        for _, residue_atoms in groupby(chain, key=attrgetter("residue_key")):
-            residue_atoms = list(residue_atoms)
-            particles = [atom.to_particle() for atom in residue_atoms]
-            for atom, particle in zip(residue_atoms, particles):
-                particle_of[atom.serial] = particle
-            if infer_hierarchy:
-                parent = residue_atoms[0].to_residue_compound()
-                residue_compounds.append(parent)
-            else:
-                parent = chain_compound
-            parent.add(particles, label=[f"{p.name}[$]" for p in particles])
-        if residue_compounds:
-            chain_compound.add(residue_compounds)
-    if chain_compounds:
-        compound.add(chain_compounds, label=["chain[$]"] * len(chain_compounds))
-
-    for (serial1, serial2), bond_order in bond_orders.items():
-        if serial1 in particle_of and serial2 in particle_of:
-            compound.add_bond(
-                (particle_of[serial1], particle_of[serial2]), bond_order=bond_order
-            )
-    if box is not None:
-        compound.box = box
-    return compound
+    return _build_compound(
+        filename, chains, bond_orders, box, compound, coords_only, infer_hierarchy
+    )
 
 
 @dataclass
@@ -676,6 +629,66 @@ class _AtomRecord:
         residue.residue_number = self.residue_number
         residue.insertion_code = self.insertion_code or None
         return residue
+
+
+def _build_compound(
+    filename, chains, bond_orders, box, compound, coords_only, infer_hierarchy
+):
+    """Build a Compound from the atoms, bonds and box read from a file.
+
+    ``chains`` is a list of chains, each a list of ``_AtomRecord``, and
+    ``bond_orders`` holds the bond orders keyed by pairs of atom serials. The
+    other arguments are those of ``read_pdb``.
+    """
+    if compound is not None and coords_only:
+        atoms = [atom for chain in chains for atom in chain]
+        particles = list(compound.particles())
+        if len(atoms) != len(particles):
+            raise ValueError(
+                f"Number of atoms in {filename} ({len(atoms)}) does not "
+                f"match {compound} ({len(particles)})."
+            )
+        for particle, atom in zip(particles, atoms):
+            particle.pos = atom.position
+        return compound
+
+    if compound is None:
+        compound = mb.Compound()
+    particle_of = {}  # atom serial -> the Particle made for it
+    chain_compounds = []
+    for chain in chains:
+        if len(chains) > 1:
+            chain_compound = mb.Compound()
+            chain_compounds.append(chain_compound)
+        else:
+            chain_compound = compound
+        chain_compound.chain_id = chain[0].chain_id or None
+
+        residue_compounds = []
+        for _, residue_atoms in groupby(chain, key=attrgetter("residue_key")):
+            residue_atoms = list(residue_atoms)
+            particles = [atom.to_particle() for atom in residue_atoms]
+            for atom, particle in zip(residue_atoms, particles):
+                particle_of[atom.serial] = particle
+            if infer_hierarchy:
+                parent = residue_atoms[0].to_residue_compound()
+                residue_compounds.append(parent)
+            else:
+                parent = chain_compound
+            parent.add(particles, label=[f"{p.name}[$]" for p in particles])
+        if residue_compounds:
+            chain_compound.add(residue_compounds)
+    if chain_compounds:
+        compound.add(chain_compounds, label=["chain[$]"] * len(chain_compounds))
+
+    for (serial1, serial2), bond_order in bond_orders.items():
+        if serial1 in particle_of and serial2 in particle_of:
+            compound.add_bond(
+                (particle_of[serial1], particle_of[serial2]), bond_order=bond_order
+            )
+    if box is not None:
+        compound.box = box
+    return compound
 
 
 def _read_records(lines):

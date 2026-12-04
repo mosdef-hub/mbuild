@@ -22,6 +22,7 @@ import mbuild as mb
 from mbuild.box import Box
 from mbuild.exceptions import MBuildError
 from mbuild.formats.json_formats import compound_from_json, compound_to_json
+from mbuild.formats.mmcif import read_mmcif
 from mbuild.formats.pdb import read_pdb, write_pdb
 from mbuild.utils.io import has_mdtraj, has_openbabel, import_
 
@@ -404,6 +405,8 @@ def load_file(
         ".sdf": "pybel",
         ".mol2": "gmso",
         ".pdb": "mdtraj",
+        ".mmcif": "internal",
+        ".pdbx": "internal",
     }
     # Handle mbuild *.py files containing a class that wraps a structure file
     # in its own folder. E.g., you build a system from ~/foo.py and it imports
@@ -427,6 +430,13 @@ def load_file(
             return compound
         if extension == ".pdb":
             return read_pdb(
+                filename,
+                compound=compound,
+                coords_only=coords_only,
+                infer_hierarchy=infer_hierarchy,
+            )
+        if extension in (".cif", ".mmcif", ".pdbx"):
+            return read_mmcif(
                 filename,
                 compound=compound,
                 coords_only=coords_only,

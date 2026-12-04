@@ -1,0 +1,276 @@
+import string
+
+import numpy as np
+import pytest
+
+import mbuild as mb
+from mbuild.exceptions import MBuildError
+from mbuild.formats.mmcif import read_mmcif
+from mbuild.tests.base_test import BaseTest
+from mbuild.utils.io import get_fn
+
+ATOM_SITE_ITEMS = [
+    "group_PDB",
+    "id",
+    "type_symbol",
+    "label_atom_id",
+    "label_alt_id",
+    "label_comp_id",
+    "label_asym_id",
+    "label_seq_id",
+    "pdbx_PDB_ins_code",
+    "Cartn_x",
+    "Cartn_y",
+    "Cartn_z",
+    "pdbx_formal_charge",
+    "auth_seq_id",
+    "auth_asym_id",
+    "pdbx_PDB_model_num",
+]
+
+
+def _write_mmcif(filename, atoms, extra=""):
+    """Write a PDBx/mmCIF file with one _atom_site row per tuple in atoms.
+
+    Each tuple holds the items of ATOM_SITE_ITEMS after group_PDB and id.
+    """
+    lines = ["data_test", "loop_"]
+    lines += [f"_atom_site.{item}" for item in ATOM_SITE_ITEMS]
+    for serial, atom in enumerate(atoms, start=1):
+        lines.append(" ".join(["HETATM", str(serial), *map(str, atom)]))
+    with open(filename, "w") as f:
+        f.write("\n".join(lines) + "\n" + extra)
+
+
+# Acetate, residue ACT 52 (label_seq_id 1) in chain B, with a charged oxygen
+ACETATE = [
+    ("C", "C1", ".", "ACT", "A", 1, "?", 0.0, 0.0, 0.0, "?", 52, "B", 1),
+    ("C", "C2", ".", "ACT", "A", 1, "?", 1.5, 0.0, 0.0, "?", 52, "B", 1),
+    ("O", "O1", ".", "ACT", "A", 1, "?", 2.2, 1.0, 0.0, 0, 52, "B", 1),
+    ("O", "O2", ".", "ACT", "A", 1, "?", 2.2, -1.0, 0.0, -1, 52, "B", 1),
+]
+
+
+def _bond_orders(compound):
+    return {
+        tuple(sorted((a.name, b.name))): data["bond_order"]
+        for a, b, data in compound.bonds(return_bond_order=True)
+    }
+
+
+class TestMMCIF(BaseTest):
+    def test_atoms_and_residue(self):
+        _write_mmcif("acetate.cif", ACETATE)
+        acetate = mb.load("acetate.cif", backend="internal")
+        (residue,) = acetate.children
+        assert residue.name == "ACT"
+        # auth_seq_id and auth_asym_id, as in a PDB file, not label_seq_id
+        assert residue.residue_number == 52
+        assert acetate.chain_id == "B"
+        assert residue.insertion_code is None
+        assert [p.name for p in residue.particles()] == ["C1", "C2", "O1", "O2"]
+        assert [p.element.symbol for p in residue.particles()] == ["C", "C", "O", "O"]
+        assert [p.formal_charge for p in residue.particles()] == [None, None, 0, -1]
+        assert np.allclose(residue[1].pos, [0.15, 0, 0])
+        assert acetate.box is None
+
+    @pytest.mark.parametrize("extension", [".mmcif", ".pdbx"])
+    def test_extensions_read_by_default(self, extension):
+        _write_mmcif(f"acetate{extension}", ACETATE)
+        acetate = mb.load(f"acetate{extension}")
+        assert acetate.children[0].residue_number == 52
+
+    def test_label_ids_when_auth_ids_are_missing(self):
+        atoms = [atom[:-3] + ("?", "?", 1) for atom in ACETATE]
+        _write_mmcif("label.cif", atoms)
+        acetate = read_mmcif("label.cif")
+        assert acetate.chain_id == "A"
+        assert acetate.children[0].residue_number == 1
+
+    def test_one_atom(self):
+        # a category with one row is written without a loop
+        with open("argon.cif", "w") as f:
+            f.write(
+                "data_argon\n_atom_site.id 1\n_atom_site.type_symbol AR\n"
+                "_atom_site.label_atom_id AR\n_atom_site.label_comp_id AR\n"
+                "_atom_site.auth_seq_id 1\n_atom_site.auth_asym_id A\n"
+                "_atom_site.Cartn_x 1.0\n_atom_site.Cartn_y 2.0\n"
+                "_atom_site.Cartn_z 3.0\n"
+            )
+        (argon,) = read_mmcif("argon.cif").particles()
+        assert argon.element.symbol == "Ar"
+        assert np.allclose(argon.pos, [0.1, 0.2, 0.3])
+
+    def test_unknown_element_and_charge(self, caplog):
+        atoms = [("?", "X1", ".", "UNK", "A", 1, "?", 0, 0, 0, "1+", 1, "A", 1)]
+        _write_mmcif("unknown.cif", atoms)
+        (particle,) = read_mmcif("unknown.cif").particles()
+        assert particle.element is None
+        assert particle.formal_charge is None
+        assert "is not read" in caplog.text
+
+    def test_chains_and_insertion_codes(self):
+        atoms = [
+            ("C", "C1", ".", "LIG", "A", 1, "?", 0, 0, 0, "?", 7, "AB", 1),
+            ("C", "C1", ".", "LIG", "A", 2, "A", 1, 0, 0, "?", 7, "AB", 1),
+            ("O", "O", ".", "HOH", "B", ".", "?", 2, 0, 0, "?", 101, "AB", 1),
+            ("C", "C1", ".", "LIG", "C", 1, "?", 3, 0, 0, "?", 7, "CD", 1),
+        ]
+        _write_mmcif("chains.cif", atoms)
+        compound = read_mmcif("chains.cif")
+        # a new chain where auth_asym_id or label_asym_id changes, as in OpenMM
+        assert [chain.chain_id for chain in compound.children] == ["AB", "AB", "CD"]
+        residues = [r for chain in compound.children for r in chain.children]
+        assert [(r.residue_number, r.insertion_code) for r in residues] == [
+            (7, None),
+            (7, "A"),
+            (101, None),
+            (7, None),
+        ]
+
+    def test_first_model_only(self):
+        second_model = [atom[:-1] + (2,) for atom in ACETATE]
+        _write_mmcif("models.cif", ACETATE + second_model)
+        assert read_mmcif("models.cif").n_particles == 4
+
+    def test_first_alt_loc(self, caplog):
+        atoms = [
+            ("C", "C1", "A", "LIG", "A", 1, "?", 0, 0, 0, "?", 1, "A", 1),
+            ("C", "C1", "B", "LIG", "A", 1, "?", 1, 0, 0, "?", 1, "A", 1),
+        ]
+        _write_mmcif("alt.cif", atoms)
+        (particle,) = read_mmcif("alt.cif").particles()
+        assert np.allclose(particle.pos, 0)
+        assert "first alternate location" in caplog.text
+
+    def test_box_from_cell(self):
+        cell = (
+            "_cell.length_a 113.964\n_cell.length_b 53.450\n"
+            "_cell.length_c 45.029(3)\n_cell.angle_alpha 90.000\n"
+            "_cell.angle_beta 101.830\n_cell.angle_gamma ?\n"
+        )
+        _write_mmcif("cell.cif", ACETATE, extra=cell)
+        box = read_mmcif("cell.cif").box
+        assert np.allclose(box.lengths, [11.3964, 5.345, 4.5029])
+        assert np.allclose(box.angles, [90, 101.83, 90])
+
+    def test_bonds_from_chem_comp_bond(self):
+        bonds = (
+            "loop_\n_chem_comp_bond.comp_id\n_chem_comp_bond.atom_id_1\n"
+            "_chem_comp_bond.atom_id_2\n_chem_comp_bond.value_order\n"
+            "ACT C1 C2 SING\nACT C2 O1 DOUB\nACT C2 O2 ?\n"
+            "ACT C2 OXT SING\n"
+        )
+        two_acetates = ACETATE + [atom[:-3] + (53, "B", 1) for atom in ACETATE]
+        _write_mmcif("acetate.cif", two_acetates, extra=bonds)
+        acetates = read_mmcif("acetate.cif")
+        # the bonds of ACT are added to both residues; OXT is not in the file
+        for residue in acetates.children:
+            assert _bond_orders(residue) == {
+                ("C1", "C2"): 1.0,
+                ("C2", "O1"): 2.0,
+                ("C2", "O2"): 1.0,
+            }
+        assert acetates.n_bonds == 6
+
+    def test_bonds_from_struct_conn(self, caplog):
+        atoms = [
+            ("S", "SG", ".", "CYS", "A", 1, "?", 0, 0, 0, "?", 22, "A", 1),
+            ("S", "SG", ".", "CYS", "A", 2, "?", 2, 0, 0, "?", 96, "A", 1),
+            ("C", "C1", ".", "LIG", "B", ".", "?", 4, 0, 0, "?", 301, "A", 1),
+            ("C", "C2", ".", "LIG", "B", ".", "?", 5, 0, 0, "?", 301, "A", 1),
+            ("O", "O", ".", "HOH", "C", ".", "?", 6, 0, 0, "?", 401, "A", 1),
+        ]
+        connections = (
+            "loop_\n_struct_conn.id\n_struct_conn.conn_type_id\n"
+            "_struct_conn.ptnr1_label_asym_id\n_struct_conn.ptnr1_label_comp_id\n"
+            "_struct_conn.ptnr1_label_seq_id\n_struct_conn.ptnr1_label_atom_id\n"
+            "_struct_conn.ptnr1_auth_asym_id\n_struct_conn.ptnr1_auth_seq_id\n"
+            "_struct_conn.ptnr2_label_asym_id\n_struct_conn.ptnr2_label_comp_id\n"
+            "_struct_conn.ptnr2_label_seq_id\n_struct_conn.ptnr2_label_atom_id\n"
+            "_struct_conn.ptnr2_auth_asym_id\n_struct_conn.ptnr2_auth_seq_id\n"
+            "_struct_conn.pdbx_value_order\n"
+            "disulf1 disulf A CYS 1 SG A 22 A CYS 2 SG A 96 ?\n"
+            "covale1 covale B LIG . C1 A 301 B LIG . C2 A 301 doub\n"
+            "hydrog1 hydrog B LIG . C1 A 301 C HOH . O A 401 ?\n"
+            "covale2 covale A CYS 1 SG A 22 A CYS 3 SG A 97 ?\n"
+        )
+        _write_mmcif("conn.cif", atoms, extra=connections)
+        compound = read_mmcif("conn.cif")
+        assert _bond_orders(compound) == {("SG", "SG"): 1.0, ("C1", "C2"): 2.0}
+        assert "'covale2' in _struct_conn is not read" in caplog.text
+
+    def test_struct_conn_with_label_ids_only(self):
+        # OpenMM writes _struct_conn with label IDs only
+        atoms = [
+            ("C", "C1", ".", "LIG", "A", 1, "?", 0, 0, 0, "?", 52, "B", 1),
+            ("C", "C1", ".", "LIG", "A", 2, "?", 1, 0, 0, "?", 53, "B", 1),
+        ]
+        connections = (
+            "loop_\n_struct_conn.id\n_struct_conn.conn_type_id\n"
+            "_struct_conn.ptnr1_label_asym_id\n_struct_conn.ptnr1_label_comp_id\n"
+            "_struct_conn.ptnr1_label_seq_id\n_struct_conn.ptnr1_label_atom_id\n"
+            "_struct_conn.ptnr2_label_asym_id\n_struct_conn.ptnr2_label_comp_id\n"
+            "_struct_conn.ptnr2_label_seq_id\n_struct_conn.ptnr2_label_atom_id\n"
+            "bond1 covale A LIG 1 C1 A LIG 2 C1\n"
+        )
+        _write_mmcif("label_conn.cif", atoms, extra=connections)
+        assert read_mmcif("label_conn.cif").n_bonds == 1
+
+    def test_crystal_cif_raises(self):
+        with pytest.raises(MBuildError, match="load_cif"):
+            read_mmcif(get_fn("LaCl3.cif"))
+
+    def test_coords_only(self):
+        _write_mmcif("acetate.cif", ACETATE)
+        acetate = read_mmcif("acetate.cif")
+        shifted = [atom[:7] + (atom[7] + 1.0,) + atom[8:] for atom in ACETATE]
+        _write_mmcif("shifted.cif", shifted)
+        mb.load("shifted.cif", compound=acetate, coords_only=True, backend="internal")
+        assert np.allclose(acetate[0].pos, [0.1, 0, 0])
+
+    def test_same_structure_as_pdb(self):
+        from_pdb = mb.load(get_fn("6m03.pdb"), backend="internal")
+        from_cif = mb.load(get_fn("6m03.cif"), backend="internal")
+        assert [chain.chain_id for chain in from_cif.children] == [
+            chain.chain_id for chain in from_pdb.children
+        ]
+
+        def atoms(compound):
+            return [
+                (
+                    p.name,
+                    p.element,
+                    p.parent.name,
+                    p.parent.residue_number,
+                    p.parent.insertion_code,
+                )
+                for p in compound.particles()
+            ]
+
+        assert atoms(from_cif) == atoms(from_pdb)
+        assert np.allclose(from_cif.xyz, from_pdb.xyz)
+        assert np.allclose(from_cif.box.lengths, from_pdb.box.lengths)
+        assert np.allclose(from_cif.box.angles, from_pdb.box.angles)
+        # the bonds within each residue, from _chem_comp_bond
+        assert from_cif.n_bonds > 2000
+        assert all(a.parent is b.parent for a, b in from_cif.bonds())
+
+    def test_more_residues_and_chains_than_pdb_allows(self):
+        # 70 chains with two-letter IDs and 10,080 residues: PDB files have
+        # one-letter chain IDs and four-digit residue numbers
+        chain_ids = [a + b for a in string.ascii_uppercase for b in "ABC"][:70]
+        atoms = []
+        for x, chain_id in enumerate(chain_ids):
+            for y in range(144):
+                number = len(atoms) + 1
+                atoms.append(
+                    ("C", "C1", ".", "LIG", chain_id, ".", "?", x, y, 0)
+                    + ("?", number, chain_id, 1)
+                )
+        _write_mmcif("big.cif", atoms)
+        compound = read_mmcif("big.cif")
+        assert len(chain_ids) == 70
+        assert [chain.chain_id for chain in compound.children] == chain_ids
+        numbers = [r.residue_number for c in compound.children for r in c.children]
+        assert numbers == list(range(1, 10081))
