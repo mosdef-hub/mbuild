@@ -3,8 +3,15 @@ import pytest
 
 import mbuild as mb
 from mbuild.exceptions import MBuildError
-from mbuild.formats.pdb import _encode_index, pdb_residues
+from mbuild.formats.pdb import (
+    _decode_index,
+    _encode_index,
+    _parse_charge,
+    pdb_residues,
+)
+from mbuild.path import straight_line
 from mbuild.tests.base_test import BaseTest
+from mbuild.utils.io import get_fn, has_rdkit
 
 
 def _records(filename, kind):
@@ -238,3 +245,223 @@ class TestPDB(BaseTest):
         assert _encode_index(100000, 5) == "A0000"
         with pytest.raises(MBuildError):
             _encode_index(10**5 + 6 * 16**4, 5)
+
+    @pytest.mark.skipif(not has_rdkit, reason="RDKit is not installed")
+    def test_aromatic_bonds_written_in_kekule_form(self):
+        benzene = mb.load("c1ccccc1", smiles=True, backend="rdkit")
+        benzene.save("benzene.pdb")
+        loaded = mb.load("benzene.pdb", backend="internal")
+        orders = [b[2]["bond_order"] for b in loaded.bonds(return_bond_order=True)]
+        assert (orders.count(2.0), orders.count(1.0)) == (3, 9)
+        source = [b[2]["bond_order"] for b in benzene.bonds(return_bond_order=True)]
+        assert source.count(1.5) == 6
+
+    def test_aromatic_bonds_without_elements_warn(self, caplog):
+        ring = mb.Compound(
+            [mb.Particle(name="_A", pos=[0.1 * i, 0, 0]) for i in range(3)]
+        )
+        ring.add_bond((ring[0], ring[1]), bond_order=1.5)
+        ring.save("ring.pdb")
+        assert "written as single bonds" in caplog.text
+        assert len(_records("ring.pdb", "CONECT")) == 2
+
+
+class TestReadPDB(BaseTest):
+    def test_round_trip(self, ethane):
+        ethane.save("ethane.pdb")
+        loaded = mb.load("ethane.pdb", backend="internal")
+        assert loaded.n_particles == 8
+        assert loaded.n_bonds == 7
+        assert np.allclose(loaded.xyz, ethane.xyz, atol=1e-4)
+        assert [p.element.symbol for p in loaded.particles()] == [
+            p.element.symbol for p in ethane.particles()
+        ]
+
+    def test_bond_orders_and_charges(self):
+        carbonyl = mb.Compound(name="FOR")
+        carbon = mb.Particle(name="C", element="C")
+        oxygen = mb.Particle(name="O", element="O", pos=[0.12, 0, 0], formal_charge=-1)
+        carbonyl.add([carbon, oxygen])
+        carbonyl.add_bond((carbon, oxygen), bond_order=2.0)
+        carbonyl.save("carbonyl.pdb")
+        loaded = mb.load("carbonyl.pdb", backend="internal")
+        assert [b[2]["bond_order"] for b in loaded.bonds(return_bond_order=True)] == [
+            2.0
+        ]
+        assert [p.formal_charge for p in loaded.particles()] == [None, -1]
+
+    def test_residues_and_chains(self):
+        chains = []
+        for chain_id, x in (("A", 0.0), ("B", 1.0)):
+            residue = _residue("LIG", 52, ["C1", "C2"], x)
+            residue.insertion_code = "A"
+            chain = mb.Compound(subcompounds=residue)
+            chain.chain_id = chain_id
+            chains.append(chain)
+        mb.Compound(chains).save("chains.pdb")
+        loaded = mb.load("chains.pdb", backend="internal")
+        assert list(loaded.labels) == ["all-chains", "chain[0]", "chain[1]"]
+        assert [chain.chain_id for chain in loaded.children] == ["A", "B"]
+        residue = loaded.children[1].children[0]
+        assert (residue.name, residue.residue_number, residue.insertion_code) == (
+            "LIG",
+            52,
+            "A",
+        )
+        assert [p.name for p in residue.particles()] == ["C1", "C2"]
+
+    def test_protein(self):
+        protein = mb.load(get_fn("6m03.pdb"), backend="internal")
+        reference = mb.load(get_fn("6m03.pdb"))
+        assert protein.n_particles == reference.n_particles
+        assert [c.chain_id for c in protein.children] == ["A", "A"]
+        residues = protein.children[0].children
+        assert (residues[0].name, residues[0].residue_number) == ("SER", 1)
+        assert [r.name for r in residues] == [
+            r.name for r in reference.children[0].children
+        ]
+
+    def test_alternate_locations(self, caplog):
+        with open("altloc.pdb", "w") as f:
+            f.write(
+                "ATOM      1  CA ASER A   1       0.000   0.000   0.000  0.60  0.00           C\n"
+                "ATOM      2  CA BSER A   1       1.000   0.000   0.000  0.40  0.00           C\n"
+                "ATOM      3  CB ASER A   1       0.000   1.000   0.000  0.60  0.00           C\n"
+                "ATOM      4  CB BSER A   1       1.000   1.000   0.000  0.40  0.00           C\n"
+                "END\n"
+            )
+        loaded = mb.load("altloc.pdb", backend="internal")
+        assert loaded.n_particles == 2
+        assert np.allclose(loaded.xyz[:, 0], 0.0)
+        assert "first alternate location" in caplog.text
+
+    def test_infer_hierarchy_false(self, ethane):
+        ethane.save("ethane.pdb")
+        loaded = mb.load("ethane.pdb", backend="internal", infer_hierarchy=False)
+        assert len(loaded.children) == loaded.n_particles == 8
+
+    def test_coords_only(self, ethane):
+        moved = mb.clone(ethane)
+        moved.translate([1.0, 0, 0])
+        moved.save("moved.pdb")
+        mb.load("moved.pdb", compound=ethane, coords_only=True, backend="internal")
+        assert np.allclose(ethane.xyz, moved.xyz, atol=1e-4)
+
+    def test_large_serials(self):
+        assert _decode_index("A0000", width=5) == 100000
+        assert _decode_index(_encode_index(123456, 5), width=5) == 123456
+        assert _decode_index("  42", width=4) == 42
+
+    @pytest.mark.skipif(not has_rdkit, reason="RDKit is not installed")
+    @pytest.mark.parametrize(
+        "smiles",
+        [
+            "CCO",
+            "c1ccccc1",
+            "CC(=O)[O-]",
+            "C[N+](C)(C)C",
+            "FC(Cl)(Br)I",
+            "CS(=O)(=O)O",
+            "OP(=O)(O)O",
+            "CC#N",
+        ],
+    )
+    def test_round_trip_box_of_molecules(self, smiles):
+        from rdkit import Chem
+
+        def fragment_smiles(compound):
+            mol = compound.to_rdkit()
+            Chem.SanitizeMol(mol)
+            fragments = Chem.GetMolFrags(mol, asMols=True)
+            return sorted(Chem.MolToSmiles(Chem.RemoveHs(f)) for f in fragments)
+
+        molecule = mb.load(smiles, smiles=True, backend="rdkit", seed=1)
+        box = mb.Compound()
+        for i in range(3):
+            copy = mb.clone(molecule)
+            copy.translate([1.0 * i, 0, 0])
+            box.add(copy)
+        box.save("first.pdb")
+        loaded = mb.load("first.pdb", backend="internal")
+        loaded.save("second.pdb")
+
+        with open("first.pdb") as first, open("second.pdb") as second:
+            assert first.read() == second.read()
+        assert (loaded.n_particles, loaded.n_bonds) == (box.n_particles, box.n_bonds)
+        assert [p.element for p in loaded.particles()] == [
+            p.element for p in box.particles()
+        ]
+        assert [p.formal_charge or 0 for p in loaded.particles()] == [
+            p.formal_charge or 0 for p in box.particles()
+        ]
+        assert np.allclose(loaded.xyz, box.xyz, atol=1e-4)
+        expected = Chem.MolToSmiles(Chem.MolFromSmiles(smiles))
+        assert fragment_smiles(loaded) == fragment_smiles(box) == [expected] * 3
+
+    def test_round_trip_with_ports(self, ch2):
+        ch2.save("ports.pdb", include_ports=True)
+        port_lines = [
+            line for line in _records("ports.pdb", "HETATM") if line[17:20] == "PRT"
+        ]
+        assert {line[76:78] for line in port_lines} == {"EP"}
+
+        loaded = mb.load("ports.pdb", backend="internal")
+        written = list(ch2.particles(include_ports=True))
+        assert loaded.n_particles == len(written)
+        assert np.allclose(loaded.xyz, [p.pos for p in written], atol=1e-4)
+        ports = [p for p in loaded.particles() if p.name.startswith("VS")]
+        assert len(ports) == len(port_lines)
+        assert all(p.element is None for p in ports)
+
+        loaded.save("ports_again.pdb")
+        with open("ports.pdb") as first, open("ports_again.pdb") as second:
+            assert first.read() == second.read()
+
+    def test_round_trip_bead_chain(self):
+        # a coarse-grained chain, one residue per bead, longer than the
+        # 99 beads one residue can name uniquely
+        chain = straight_line(spacing=0.1, N=120).to_compound()
+        chain.save("chain.pdb", residues=["_A"])
+        atoms = _records("chain.pdb", "HETATM")
+        assert {line[76:78] for line in atoms} == {"EP"}
+        assert [int(line[22:26]) for line in atoms] == list(range(1, 121))
+
+        loaded = mb.load("chain.pdb", backend="internal")
+        assert loaded.n_particles == 120 and loaded.n_bonds == 119
+        assert all(p.element is None for p in loaded.particles())
+
+        loaded.save("chain_again.pdb", residues=["_A"])
+        with open("chain.pdb") as first, open("chain_again.pdb") as second:
+            assert first.read() == second.read()
+
+    def test_conect_after_models(self, ethane):
+        ethane.save("ethane.pdb")
+        atoms = _records("ethane.pdb", "HETATM")
+        conect = _records("ethane.pdb", "CONECT")
+        model = ["MODEL        1\n", *atoms, "ENDMDL\n"]
+        second_model = ["MODEL        2\n", *atoms, "ENDMDL\n"]
+        for name, models in (("one.pdb", model), ("two.pdb", model + second_model)):
+            with open(name, "w") as f:
+                f.writelines(models + conect + ["END\n"])
+            loaded = mb.load(name, backend="internal")
+            assert (loaded.n_particles, loaded.n_bonds) == (8, 7)
+
+    @pytest.mark.parametrize(
+        "text, charge",
+        [("1-", -1), ("2+", 2), ("+1", 1), ("-1", -1), ("0", 0), ("  ", None)],
+    )
+    def test_charge_column(self, text, charge):
+        assert _parse_charge(text) == charge
+
+    def test_unreadable_charge_warns(self, caplog):
+        assert _parse_charge("1") is None
+        assert "is not read" in caplog.text
+
+    def test_blank_element_is_not_guessed(self):
+        with open("bead.pdb", "w") as f:
+            f.write(
+                "HETATM    1  VS1 PRT     1       0.000   0.000   0.000"
+                "  1.00  0.00\nEND\n"
+            )
+        (particle,) = mb.load("bead.pdb", backend="internal").particles()
+        assert particle.element is None
