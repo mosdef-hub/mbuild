@@ -206,7 +206,10 @@ def read_pdb(filename, compound=None, coords_only=False, infer_hierarchy=True):
     are stored in ``residue_number``, ``insertion_code`` and ``chain_id``.
 
     Elements are read from columns 77-78, and particles with no element there
-    get none; formal charges are read from columns 79-80.
+    get none; formal charges are read from columns 79-80. The box is read
+    from CRYST1, except for the placeholder cell of a = b = c = 1 Angstrom that
+    the PDB format gives structures not determined by crystallography (NMR,
+    cryo-EM): no molecule fits in it, so the Compound gets no box.
     Bonds are read from CONECT records; a bond listed two or three times is a
     double or triple bond. Bonds that are not listed, such as those within
     standard residues, are not added. Only the atoms of the first model are
@@ -780,9 +783,22 @@ def _keep_first_alt_locs(chains):
 
 
 def _parse_cryst1(line):
-    """Return the box of a CRYST1 record, with lengths in nm."""
+    """Return the box of a CRYST1 record, or None for the placeholder cell."""
     lengths = [float(line[6:15]), float(line[15:24]), float(line[24:33])]
     angles = [float(line[33:40]), float(line[40:47]), float(line[47:54])]
+    return _box_from_cell(lengths, angles)
+
+
+def _box_from_cell(lengths, angles):
+    """Return a Box for unit cell lengths in Angstroms and angles in degrees.
+
+    Structures not determined by crystallography (NMR, cryo-EM) are given a
+    placeholder cell of a = b = c = 1 Angstrom and 90 degree angles, which the
+    PDB format defines for them. No molecule fits in such a cell, so it is
+    read as no box (None).
+    """
+    if np.allclose(lengths, 1.0) and np.allclose(angles, 90.0):
+        return None
     return Box(lengths=np.array(lengths) / 10, angles=angles)
 
 

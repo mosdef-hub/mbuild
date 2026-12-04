@@ -154,6 +154,16 @@ class TestMMCIF(BaseTest):
         assert np.allclose(box.lengths, [11.3964, 5.345, 4.5029])
         assert np.allclose(box.angles, [90, 101.83, 90])
 
+    def test_placeholder_cell_is_no_box(self):
+        # the cell given to structures not determined by crystallography
+        cell = (
+            "_cell.length_a 1.000\n_cell.length_b 1.000\n_cell.length_c 1.000\n"
+            "_cell.angle_alpha 90.00\n_cell.angle_beta 90.00\n"
+            "_cell.angle_gamma 90.00\n"
+        )
+        _write_mmcif("em.cif", ACETATE, extra=cell)
+        assert read_mmcif("em.cif").box is None
+
     def test_bonds_from_chem_comp_bond(self):
         bonds = (
             "loop_\n_chem_comp_bond.comp_id\n_chem_comp_bond.atom_id_1\n"

@@ -6,10 +6,10 @@ from operator import attrgetter
 
 import numpy as np
 
-from mbuild.box import Box
 from mbuild.exceptions import MBuildError
 from mbuild.formats.pdb import (
     _AtomRecord,
+    _box_from_cell,
     _build_compound,
     _keep_first_alt_locs,
     _parse_element,
@@ -66,7 +66,10 @@ def read_mmcif(filename, compound=None, coords_only=False, infer_hierarchy=True)
 
     Elements are read from ``type_symbol``, and particles with no element
     there get none; formal charges are read from ``pdbx_formal_charge``. The
-    box is read from ``_cell``. Only the atoms of the first model are read,
+    box is read from ``_cell``, except for the placeholder cell of
+    a = b = c = 1 Angstrom given to structures not determined by
+    crystallography (NMR, cryo-EM): no molecule fits in it, so the Compound
+    gets no box. Only the atoms of the first model are read,
     and only the first alternate location of each residue is kept.
 
     Bonds are read from ``_struct_conn`` (bonds between particular atoms) and
@@ -180,16 +183,16 @@ def _parse_formal_charge(text):
 
 
 def _parse_cell(block):
-    """Return the box given by ``_cell``, with lengths in nm, or None."""
+    """Return the box given by ``_cell``, or None if there is none."""
     (cell,) = _cif_rows(block, "_cell") or [{}]
     lengths = [_item(cell, f"length_{axis}") for axis in "abc"]
     angles = [_item(cell, f"angle_{angle}") for angle in ("alpha", "beta", "gamma")]
     if not all(lengths):
         return None
     # A standard uncertainty may follow a value in parentheses, e.g. 45.029(3)
-    lengths = [float(length.split("(")[0]) / 10 for length in lengths]
+    lengths = [float(length.split("(")[0]) for length in lengths]
     angles = [float(angle.split("(")[0]) if angle else 90.0 for angle in angles]
-    return Box(lengths=np.array(lengths), angles=angles)
+    return _box_from_cell(lengths, angles)
 
 
 def _chem_comp_bond_orders(block, chains):

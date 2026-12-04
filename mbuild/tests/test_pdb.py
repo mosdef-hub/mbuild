@@ -434,6 +434,18 @@ class TestReadPDB(BaseTest):
         with open("chain.pdb") as first, open("chain_again.pdb") as second:
             assert first.read() == second.read()
 
+    def test_placeholder_cryst1_is_no_box(self, ethane):
+        # the CRYST1 record of structures not determined by crystallography
+        ethane.save("ethane.pdb")
+        with open("ethane.pdb") as f:
+            lines = f.readlines()
+        cryst1 = (
+            "CRYST1    1.000    1.000    1.000  90.00  90.00  90.00 P 1           1\n"
+        )
+        with open("em.pdb", "w") as f:
+            f.writelines([cryst1, *lines])
+        assert mb.load("em.pdb", backend="internal").box is None
+
     def test_conect_after_models(self, ethane):
         ethane.save("ethane.pdb")
         atoms = _records("ethane.pdb", "HETATM")
