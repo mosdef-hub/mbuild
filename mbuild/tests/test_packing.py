@@ -519,7 +519,6 @@ class TestPacking(BaseTest):
         [
             dict(tolerance=0.2),
             dict(seed=42),
-            dict(sidemax=2.0),
         ],
     )
     def test_packmol_args_default(self, args, caplog):
@@ -566,6 +565,70 @@ class TestPacking(BaseTest):
         w1 -= w1.sum(0) / len(w1)
         assert np.isclose(w0, w1).all() is not True
 
+    @staticmethod
+    def _flat_compound():
+        """A flat (xy plane), asymmetric compound."""
+        flat = mb.Compound()
+        for xyz in [[0, 0, 0], [0.15, 0, 0], [0.3, 0.05, 0], [0.1, 0.2, 0]]:
+            flat.add(mb.Compound(name="C", pos=xyz))
+        return flat
+
+    def test_free_rotations(self):
+        flat = self._flat_compound()
+        filled = mb.fill_box(flat, 10, box=[3, 3, 3], free_rotations="z")
+        angles = []
+        for i in range(10):
+            mol = filled.xyz[4 * i : 4 * i + 4]
+            mol = mol - mol.mean(0)
+            # flat in the xy plane: only turned about z
+            assert np.allclose(mol[:, 2], 0, atol=1e-3)
+            angles.append(np.arctan2(mol[1, 1] - mol[0, 1], mol[1, 0] - mol[0, 0]))
+        # and turned by different angles
+        assert np.ptp(angles) > 0.1
+
+    def test_free_rotations_per_compound(self, h2o):
+        flat = self._flat_compound()
+        filled = mb.fill_box(
+            [flat, h2o], [2, 2], box=[2, 2, 2], free_rotations=[("z",), None]
+        )
+        for i in range(2):
+            mol = filled.xyz[4 * i : 4 * i + 4]
+            assert np.allclose(mol[:, 2] - mol[:, 2].mean(), 0, atol=1e-3)
+
+    def test_free_rotations_sphere_region_solvate(self, h2o):
+        flat = self._flat_compound()
+        filled = mb.fill_sphere(
+            flat, sphere=[2, 2, 2, 1], n_compounds=3, free_rotations="z"
+        )
+        assert np.allclose(filled.xyz[:4, 2] - filled.xyz[:4, 2].mean(), 0, atol=1e-3)
+        filled = mb.fill_region(
+            flat,
+            3,
+            region=mb.Box(lengths=[2, 2, 2]),
+            bounds=[[0, 0, 0, 2, 2, 2]],
+            free_rotations="z",
+        )
+        assert np.allclose(filled.xyz[:4, 2] - filled.xyz[:4, 2].mean(), 0, atol=1e-3)
+        solvated = mb.solvate(h2o, flat, 3, box=[2, 2, 2], free_rotations="z")
+        mol = solvated.xyz[3:7]
+        assert np.allclose(mol[:, 2] - mol[:, 2].mean(), 0, atol=1e-3)
+
+    def test_free_rotations_input(self, h2o):
+        from mbuild.packing import _orientation_lines
+
+        assert _orientation_lines([False], ["xz"], 1) == ["free_rotations x z"]
+        assert _orientation_lines([False, False], ("x", "z"), 2)[1] == (
+            "free_rotations x z"
+        )
+        with pytest.raises(ValueError):
+            mb.fill_box(h2o, 2, box=[1, 1, 1], free_rotations="w")
+        with pytest.raises(ValueError):
+            mb.fill_box(h2o, 2, box=[1, 1, 1], free_rotations="zz")
+        with pytest.raises(ValueError):
+            mb.fill_box(h2o, 2, box=[1, 1, 1], fix_orientation=True, free_rotations="z")
+        with pytest.raises(ValueError):
+            mb.fill_box(h2o, 2, box=[1, 1, 1], free_rotations=["z", "x"])
+
     def test_remove_port(self):
         from mbuild.lib.recipes import Alkane
 
@@ -573,39 +636,13 @@ class TestPacking(BaseTest):
         butane.remove(butane[-1])
         mb.fill_box(butane, n_compounds=10, density=1)
 
-    def test_sidemax(self):
-        from mbuild.lib.molecules import Methane
+    def test_parse_packmol_version(self):
+        from mbuild.packing import _parse_packmol_version
 
-        ch4 = Methane()
-        # With default sidemax
-        box_of_methane = mb.fill_box(
-            ch4, box=[20, 20, 20], n_compounds=500, sidemax=10.0
-        )
-        sphere_of_methane = mb.fill_sphere(
-            ch4, sphere=[20, 20, 20, 20], n_compounds=500, sidemax=10.0
-        )
-        assert all(np.asarray(box_of_methane.get_boundingbox().lengths) < [11, 11, 11])
-        assert all(
-            np.asarray(sphere_of_methane.get_boundingbox().lengths) < [21, 21, 21]
-        )
-
-        # With adjusted sidemax
-        big_box_of_methane = mb.fill_box(
-            ch4, box=[120, 120, 120], n_compounds=500, sidemax=20.0
-        )
-        big_sphere_of_methane = mb.fill_sphere(
-            ch4,
-            sphere=[120, 120, 120, 120],
-            n_compounds=500,
-            sidemax=20.0,
-        )
-
-        assert all(
-            np.asarray(big_box_of_methane.get_boundingbox().lengths) > [10, 10, 10]
-        )
-        assert all(
-            np.asarray(big_sphere_of_methane.get_boundingbox().lengths) > [14, 14, 14]
-        )
+        assert _parse_packmol_version("packmol 100.4.0\n") == (100, 4, 0)
+        assert _parse_packmol_version("packmol 100.10.2-DEV\n") == (100, 10, 2)
+        # PACKMOL < 100 has no --version: it prints its header
+        assert _parse_packmol_version("####\n  PACKMOL - Packing optimization") is None
 
     def test_box_edge(self, h2o, methane):
         system_box = mb.Box(lengths=(1.8, 1.8, 1.8))
@@ -626,10 +663,9 @@ class TestPacking(BaseTest):
         edge = 0.2
         bounds = [2, 2, 2, 1]
         sphere = mb.fill_sphere(compound=h2o, n_compounds=120, sphere=bounds, edge=edge)
-        target_diameter = (bounds[3] - edge) * 2
-        assert np.allclose(
-            sphere.maxs - sphere.mins, np.array([target_diameter] * 3), atol=0.1
-        )
+        # the farthest particle from the center, at the radius minus the edge
+        max_radius = np.linalg.norm(sphere.xyz - np.array(bounds[:3]), axis=1).max()
+        assert np.isclose(max_radius, bounds[3] - edge, atol=0.05)
 
         solvated = mb.solvate(
             solvent=h2o,
