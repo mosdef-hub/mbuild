@@ -9,6 +9,7 @@ from mbuild.formats.pdb import (
     _parse_charge,
     pdb_residues,
 )
+from mbuild.path import straight_line
 from mbuild.tests.base_test import BaseTest
 from mbuild.utils.io import get_fn, has_rdkit
 
@@ -416,12 +417,22 @@ class TestReadPDB(BaseTest):
         with open("ports.pdb") as first, open("ports_again.pdb") as second:
             assert first.read() == second.read()
 
-    def test_particles_without_element(self):
-        bead = mb.Compound([mb.Particle(name="_B", pos=[0.1, 0, 0])], name="BED")
-        bead.save("bead.pdb", residues=["BED"])
-        assert _records("bead.pdb", "HETATM")[0][76:78] == "EP"
-        (particle,) = mb.load("bead.pdb", backend="internal").particles()
-        assert particle.element is None
+    def test_round_trip_bead_chain(self):
+        # a coarse-grained chain, one residue per bead, longer than the
+        # 99 beads one residue can name uniquely
+        chain = straight_line(spacing=0.1, N=120).to_compound()
+        chain.save("chain.pdb", residues=["_A"])
+        atoms = _records("chain.pdb", "HETATM")
+        assert {line[76:78] for line in atoms} == {"EP"}
+        assert [int(line[22:26]) for line in atoms] == list(range(1, 121))
+
+        loaded = mb.load("chain.pdb", backend="internal")
+        assert loaded.n_particles == 120 and loaded.n_bonds == 119
+        assert all(p.element is None for p in loaded.particles())
+
+        loaded.save("chain_again.pdb", residues=["_A"])
+        with open("chain.pdb") as first, open("chain_again.pdb") as second:
+            assert first.read() == second.read()
 
     def test_conect_after_models(self, ethane):
         ethane.save("ethane.pdb")
