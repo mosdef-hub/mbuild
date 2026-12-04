@@ -412,6 +412,17 @@ class TestReadPDB(BaseTest):
         assert len(ports) == len(port_lines)
         assert all(p.element is None for p in ports)
 
+        loaded.save("ports_again.pdb")
+        with open("ports.pdb") as first, open("ports_again.pdb") as second:
+            assert first.read() == second.read()
+
+    def test_particles_without_element(self):
+        bead = mb.Compound([mb.Particle(name="_B", pos=[0.1, 0, 0])], name="BED")
+        bead.save("bead.pdb", residues=["BED"])
+        assert _records("bead.pdb", "HETATM")[0][76:78] == "EP"
+        (particle,) = mb.load("bead.pdb", backend="internal").particles()
+        assert particle.element is None
+
     def test_conect_after_models(self, ethane):
         ethane.save("ethane.pdb")
         atoms = _records("ethane.pdb", "HETATM")

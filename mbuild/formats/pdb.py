@@ -45,7 +45,7 @@ def write_pdb(compound, filename, residues=None, box=None, include_ports=False):
         and if that is None too, no CRYST1 record is written.
     include_ports : bool, optional, default=False
         Write the particles of ports, as atoms named ``VS`` in a residue
-        named ``PRT``, with ``EP`` in the element columns.
+        named ``PRT``.
 
     Notes
     -----
@@ -58,8 +58,12 @@ def write_pdb(compound, filename, residues=None, box=None, include_ports=False):
     residue names. A double or triple bond is listed two or three times, the
     convention RDKit and Open Babel use for bond orders. PDB files cannot mark
     a bond as aromatic, so aromatic bonds are written in Kekule form, as
-    alternating single and double bonds; the Compound is not changed. The formal charge of
-    a particle is written in columns 79-80 when it is set and not zero.
+    alternating single and double bonds; the Compound is not changed.
+
+    The formal charge of a particle is written in columns 79-80 when it is set
+    and not zero. Particles with no element, including the particles of ports,
+    get ``EP`` ("extra particle") in the element columns, so that readers do
+    not guess an element from the atom name.
 
     PDB fields have fixed widths. Atom serials above 99999 and residue
     numbers above 9999 are written in OpenMM's hexadecimal form; mmCIF is
@@ -543,12 +547,9 @@ def _atom_line(serial, particle, residue):
     occupancy, 61-66 temperature factor, 77-78 element and 79-80 charge.
     """
     name = residue.atom_names[particle]
-    if particle.port_particle:
-        # EP marks a massless extra particle, with no element (OpenMM's code)
-        symbol, charge = "EP", ""
-    else:
-        symbol = particle.element.symbol.upper() if particle.element else ""
-        charge = _charge_field(particle.formal_charge)
+    # EP, for "extra particle", marks a particle with no element
+    symbol = particle.element.symbol.upper() if particle.element else "EP"
+    charge = "" if particle.port_particle else _charge_field(particle.formal_charge)
     x, y, z = particle.pos * 10.0
     if not all(-999.999 <= value <= 9999.999 for value in (x, y, z)):
         raise MBuildError(
