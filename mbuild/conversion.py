@@ -8,9 +8,7 @@ from collections import defaultdict
 from copy import deepcopy
 from pathlib import Path
 
-import gmso
 import numpy as np
-import parmed as pmd
 from ele import (
     element_from_atomic_number,
     element_from_name,
@@ -23,7 +21,7 @@ from mbuild.box import Box
 from mbuild.exceptions import MBuildError
 from mbuild.formats.json_formats import compound_from_json, compound_to_json
 from mbuild.formats.pdb import read_pdb, write_pdb
-from mbuild.utils.io import has_mdtraj, has_openbabel, import_
+from mbuild.utils.io import import_, is_available
 
 logger = logging.getLogger(__name__)
 
@@ -179,16 +177,19 @@ def load_object(
     -------
     mb.Compound
     """
+    import gmso
+    import parmed as pmd
+
     # Create type_dict type -> loading method
     type_dict = {
         pmd.Structure: from_parmed,
         gmso.Topology: from_gmso,
     }
 
-    if has_openbabel:
+    if is_available("openbabel.openbabel"):
         pybel = import_("pybel")
         type_dict.update({pybel.Molecule: from_pybel})
-    if has_mdtraj:
+    if is_available("mdtraj"):
         md = import_("mdtraj")
         type_dict.update({md.Trajectory: from_trajectory})
 
@@ -416,7 +417,7 @@ def load_file(
         try:  # Try matching backend based on extension
             backend = default_backends[extension]
         except KeyError:  # Else use default backend
-            backend = "mdtraj" if has_mdtraj else "parmed"
+            backend = "mdtraj" if is_available("mdtraj") else "parmed"
 
     # First check internal readers
     if backend == "internal":
@@ -435,6 +436,8 @@ def load_file(
         # Handle xyz file
     # Then gmso reader
     if backend == "gmso":
+        import gmso
+
         top = gmso.Topology.load(filename=filename, **kwargs)
         compound = from_gmso(
             topology=top,
@@ -489,6 +492,8 @@ def load_file(
             "distances and standard residue templates. Please check that the "
             "bonds in mb.Compound are accurate"
         )
+        import parmed as pmd
+
         structure = pmd.load_file(filename, structure=True, **kwargs)
         compound = from_parmed(
             structure=structure,
@@ -1376,6 +1381,8 @@ def to_parmed(
     --------
     parmed.structure.Structure : Details on the ParmEd Structure object
     """
+    import parmed as pmd
+
     structure = pmd.Structure()
     structure.title = title if title else compound.name
     atom_mapping = {}  # For creating bonds below
