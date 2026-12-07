@@ -24,7 +24,7 @@ dependencies:
   - gsd>=2.9
   - freud>=3.2
   - parmed>=3.4.3
-  - packmol>=100.3.0
+  - packmol>=100.4.0
   - pytest-cov
   - pycifrw
   - rdkit>=2021
