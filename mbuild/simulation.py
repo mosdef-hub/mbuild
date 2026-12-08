@@ -6,12 +6,13 @@ import numbers
 import os
 
 import gmso
-import hoomd
 import numpy as np
 from gmso.parameterization import apply
 
 from mbuild import Box, Compound
 from mbuild.utils.io import import_
+
+hoomd = import_("hoomd")
 
 logger = logging.getLogger(__name__)
 

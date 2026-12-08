@@ -144,6 +144,24 @@ freud can be installed with conda using:
 # conda install -c conda-forge freud
 """
 
+MESSAGES["hoomd"] = """
+The code at {filename}:{line_number} requires the "hoomd" package
+
+hoomd can be installed with conda using:
+
+# conda install -c conda-forge hoomd
+
+NOTE: hoomd is not available on Windows.
+"""
+
+MESSAGES["openmm"] = """
+The code at {filename}:{line_number} requires the "openmm" package
+
+openmm can be installed with conda using:
+
+# conda install -c conda-forge openmm
+"""
+
 
 def import_(module):
     """Import a module and issue a nice message to stderr if it isn't installed.
@@ -242,124 +260,56 @@ def import_(module):
         raise DelayImportError(m)
 
 
-try:
-    import hoomd
+_OPTIONAL_MODULES = {
+    "has_coxeter": "coxeter",
+    "has_foyer": "foyer",
+    "has_freud": "freud",
+    "has_garnett": "garnett",
+    "has_gmso": "gmso",
+    "has_gsd": "gsd",
+    "has_hoomd": "hoomd",
+    "has_intermol": "intermol",
+    "has_mdtraj": "mdtraj",
+    "has_networkx": "networkx",
+    "has_openbabel": "openbabel.openbabel",
+    "has_openmm": "openmm",
+    "has_py3Dmol": "py3Dmol",
+    "has_pycifrw": "CifFile",
+    "has_rdkit": "rdkit",
+    "has_sympy": "sympy",
+}
 
-    has_hoomd = True
-    del hoomd
-except ImportError:
-    has_hoomd = False
+_availability = {}
 
-try:
-    import intermol
 
-    has_intermol = True
-    del intermol
-except ImportError:
-    has_intermol = False
+def is_available(module):
+    """Return True if ``module`` can be imported.
 
-try:
-    import gsd
+    The import is attempted on the first call for each module and the
+    result is cached, so optional dependencies are only loaded on demand.
 
-    has_gsd = True
-    del gsd
-except ImportError:
-    has_gsd = False
+    Parameters
+    ----------
+    module : str
+        Importable module name, e.g. ``"hoomd"`` or ``"openbabel.openbabel"``.
 
-try:
-    from openbabel import openbabel
+    Returns
+    -------
+    bool
+    """
+    if module not in _availability:
+        try:
+            importlib.import_module(module)
+            _availability[module] = True
+        except ImportError:
+            _availability[module] = False
+    return _availability[module]
 
-    has_openbabel = True
-    del openbabel
-except ImportError:
-    has_openbabel = False
 
-try:
-    import mdtraj
-
-    has_mdtraj = True
-    del mdtraj
-except ImportError:
-    has_mdtraj = False
-
-try:
-    import foyer
-
-    has_foyer = True
-    del foyer
-except ImportError:
-    has_foyer = False
-
-try:
-    import gmso
-
-    has_gmso = True
-except ImportError:
-    has_gmso = False
-
-try:
-    import networkx
-
-    has_networkx = True
-    del networkx
-except ImportError:
-    has_networkx = False
-
-try:
-    import hoomd
-
-    has_hoomd = True
-    del hoomd
-except ImportError:
-    has_hoomd = False
-
-try:
-    import py3Dmol
-
-    has_py3Dmol = True
-    del py3Dmol
-except ImportError:
-    has_py3Dmol = False
-
-try:
-    import garnett
-
-    has_garnett = True
-    del garnett
-except ImportError:
-    has_garnett = False
-
-try:
-    import CifFile
-
-    has_pycifrw = True
-    del CifFile
-except ImportError:
-    has_pycifrw = False
-
-try:
-    import rdkit
-
-    has_rdkit = True
-    del rdkit
-except ImportError:
-    has_rdkit = False
-
-try:
-    import freud
-
-    has_freud = True
-    del freud
-except ImportError:
-    has_freud = False
-
-try:
-    import coxeter
-
-    has_coxeter = True
-    del coxeter
-except ImportError:
-    has_coxeter = False
+def __getattr__(name):
+    if name in _OPTIONAL_MODULES:
+        return is_available(_OPTIONAL_MODULES[name])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def get_fn(name):
