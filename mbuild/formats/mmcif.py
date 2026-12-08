@@ -57,9 +57,10 @@ def read_mmcif(filename, compound=None, coords_only=False, infer_hierarchy=True)
     labeled ``chain[$]``, when the file has more than one chain, and one
     Compound per residue, named after the residue. As in OpenMM, a chain ends
     where ``auth_asym_id`` or ``label_asym_id`` changes, so a protein and the
-    waters listed after it are separate chains, as with a TER record. Chain IDs, residue numbers and names, and atom names
-    are read from the ``auth_*`` items of ``_atom_site``, the ones a PDB file
-    holds, or from the ``label_*`` items when those are missing. Residue
+    waters listed after it are separate chains, as with a TER record. Chain
+    IDs, residue numbers and names, and atom names are read from the
+    ``auth_*`` items of ``_atom_site``, the ones a PDB file holds and papers
+    cite, or from the ``label_*`` items when those are missing. Residue
     numbers, insertion codes and chain IDs are stored in ``residue_number``,
     ``insertion_code`` and ``chain_id``, and chain IDs can be longer than one
     character.
@@ -74,10 +75,10 @@ def read_mmcif(filename, compound=None, coords_only=False, infer_hierarchy=True)
 
     Bonds are read from ``_struct_conn`` (bonds between particular atoms) and
     ``_chem_comp_bond`` (the bonds of each residue, applied to every residue
-    with that name), with orders from ``pdbx_value_order`` and ``value_order``.
-    A bond with no order given is read as a single bond. Bonds that are not
-    listed, such as those within standard residues in most files from the
-    PDB, are not added.
+    with that name, matched by the ``label_*`` names it uses), with orders
+    from ``pdbx_value_order`` and ``value_order``. A bond with no order given
+    is read as a single bond. Bonds that are not listed, such as the peptide
+    bonds between standard residues in files from the PDB, are not added.
     """
     CifFile = import_("CifFile")
     block = CifFile.ReadCif(str(filename)).first_block()
@@ -101,7 +102,7 @@ def read_mmcif(filename, compound=None, coords_only=False, infer_hierarchy=True)
     ]
     chains = _keep_first_alt_locs(chains)
 
-    bond_orders = _chem_comp_bond_orders(block, chains)
+    bond_orders = _chem_comp_bond_orders(block, chains, rows)
     bond_orders.update(_struct_conn_orders(block, rows))
     return _build_compound(
         filename,
@@ -195,11 +196,14 @@ def _parse_cell(block):
     return _box_from_cell(lengths, angles)
 
 
-def _chem_comp_bond_orders(block, chains):
+def _chem_comp_bond_orders(block, chains, rows):
     """Return {(serial1, serial2): bond order} from ``_chem_comp_bond``.
 
     Each row defines a bond between two atom names of a residue type, which
-    is added to every residue of that name that has both atoms.
+    is added to every residue of that name that has both atoms. Residues and
+    atoms are matched by their ``label_*`` names, which are the names
+    ``_chem_comp_bond`` uses, since the ``auth_*`` names a particle is given
+    can differ.
     """
     bonds_of = {}  # residue name -> [(atom name 1, atom name 2, bond order)]
     for row in _cif_rows(block, "_chem_comp_bond"):
@@ -210,12 +214,15 @@ def _chem_comp_bond_orders(block, chains):
     if not bonds_of:
         return bond_orders
     for chain in chains:
-        for (*_, residue_name), residue_atoms in groupby(
-            chain, attrgetter("residue_key")
-        ):
+        for _, residue_atoms in groupby(chain, attrgetter("residue_key")):
+            residue_rows = [(atom.serial, rows[atom.serial]) for atom in residue_atoms]
+            residue_name = _item(residue_rows[0][1], "label_comp_id", "auth_comp_id")
             if residue_name not in bonds_of:
                 continue
-            serial_of = {atom.name: atom.serial for atom in residue_atoms}
+            serial_of = {
+                _item(row, "label_atom_id", "auth_atom_id"): serial
+                for serial, row in residue_rows
+            }
             for name1, name2, bond_order in bonds_of[residue_name]:
                 if name1 in serial_of and name2 in serial_of:
                     pair = sorted((serial_of[name1], serial_of[name2]))

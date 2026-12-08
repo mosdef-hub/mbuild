@@ -183,6 +183,33 @@ class TestMMCIF(BaseTest):
             }
         assert acetates.n_bonds == 6
 
+    def test_chem_comp_bond_matched_by_label_names(self):
+        # author names (auth_*) that differ from the names _chem_comp_bond uses
+        with open("author_names.cif", "w") as f:
+            f.write(
+                "data_test\nloop_\n_atom_site.id\n_atom_site.type_symbol\n"
+                "_atom_site.label_atom_id\n_atom_site.label_comp_id\n"
+                "_atom_site.Cartn_x\n_atom_site.Cartn_y\n_atom_site.Cartn_z\n"
+                "_atom_site.auth_seq_id\n_atom_site.auth_asym_id\n"
+                "_atom_site.auth_comp_id\n_atom_site.auth_atom_id\n"
+                "1 C C1 ACT 0.0 0.0 0.0 52 B ACE CA\n"
+                "2 C C2 ACT 1.5 0.0 0.0 52 B ACE CB\n"
+                "3 O O1 ACT 2.2 1.0 0.0 52 B ACE OA\n"
+                "4 O O2 ACT 2.2 -1.0 0.0 52 B ACE OB\n"
+                "loop_\n_chem_comp_bond.comp_id\n_chem_comp_bond.atom_id_1\n"
+                "_chem_comp_bond.atom_id_2\n_chem_comp_bond.value_order\n"
+                "ACT C1 C2 SING\nACT C2 O1 DOUB\nACT C2 O2 SING\n"
+            )
+        acetate = read_mmcif("author_names.cif")
+        # particles keep the author names, as in OpenMM and gemmi
+        assert acetate.children[0].name == "ACE"
+        assert [p.name for p in acetate.particles()] == ["CA", "CB", "OA", "OB"]
+        assert _bond_orders(acetate) == {
+            ("CA", "CB"): 1.0,
+            ("CB", "OA"): 2.0,
+            ("CB", "OB"): 1.0,
+        }
+
     def test_bonds_from_struct_conn(self, caplog):
         atoms = [
             ("S", "SG", ".", "CYS", "A", 1, "?", 0, 0, 0, "?", 22, "A", 1),
