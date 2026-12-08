@@ -144,23 +144,15 @@ def pdb_residues(compound, residues=None, include_ports=False):
     because the atoms were not grouped into residues with ``residues`` or
     ``residue_number``. The Compound itself is not changed.
     """
-    if isinstance(residues, str):
-        residues = [residues]
-    residue_names = set(residues or ())
-
-    # chain Compound (or None) -> {residue Compound, or a default name -> particles}
-    grouped = {}
-    for particle in compound.particles(include_ports=include_ports):
-        if particle.port_particle:
-            owner, chain = "PRT", None
-        else:
-            owner = _find_residue(particle, residue_names) or "RES"
-            chain = _find_chain(particle)
-        grouped.setdefault(chain, {}).setdefault(owner, []).append(particle)
-
+    grouped = _group_particles(compound, residues, include_ports)
     written = []
     for chain_index, (chain, owners) in enumerate(grouped.items()):
         chain_id = chain.chain_id if chain is not None else ""
+        if len(chain_id) > 1:
+            raise MBuildError(
+                f"PDB chain IDs are one character, but {chain} has "
+                f"chain_id {chain_id!r}."
+            )
         numbers = _residue_numbers(list(owners), chain_id)
         for (owner, particles), number in zip(owners.items(), numbers):
             name = owner if isinstance(owner, str) else owner.name
@@ -271,6 +263,28 @@ class PDBResidue:
         return "ATOM  " if self.is_standard else "HETATM"
 
 
+def _group_particles(compound, residues, include_ports):
+    """Return the particles of a Compound grouped by chain and residue.
+
+    Returns {chain Compound or None: {residue: [particles]}}, where a residue
+    is the Compound given by ``_find_residue``, or the name ``RES`` for
+    particles with none and ``PRT`` for the particles of ports. Chains and
+    residues are in the order their first particle appears.
+    """
+    if isinstance(residues, str):
+        residues = [residues]
+    residue_names = set(residues or ())
+    grouped = {}
+    for particle in compound.particles(include_ports=include_ports):
+        if particle.port_particle:
+            owner, chain = "PRT", None
+        else:
+            owner = _find_residue(particle, residue_names) or "RES"
+            chain = _find_chain(particle)
+        grouped.setdefault(chain, {}).setdefault(owner, []).append(particle)
+    return grouped
+
+
 def _residue_numbers(owners, chain_id):
     """Return the residue number of each residue of one chain.
 
@@ -288,7 +302,7 @@ def _residue_numbers(owners, chain_id):
     if repeated:
         logger.warning(
             f"Residues of chain {chain_id!r} share residue numbers "
-            f"{[number for number, _ in repeated]}, so PDB readers may merge "
+            f"{[number for number, _ in repeated]}, so readers may merge "
             "them into one residue."
         )
     taken = {number for number, _ in explicit}
@@ -313,17 +327,18 @@ def _insertion_code(owner):
     return owner.insertion_code or ""
 
 
-def _unique_atom_names(particles, residue_name):
+def _unique_atom_names(particles, residue_name, max_length=4):
     """Return {particle: name}, numbering names repeated within a residue.
 
-    Names are cut to four characters. A repeated name gets a number appended
-    (``H`` -> ``H1``, ``H2``, ...), skipping names already used in the
-    residue. Raises if a numbered name would be longer than four characters.
+    Names are cut to ``max_length`` characters (no limit if None). A repeated
+    name gets a number appended (``H`` -> ``H1``, ``H2``, ...), skipping names
+    already used in the residue. Raises if a numbered name would be longer
+    than ``max_length``.
     """
     names = {}
     for particle in particles:
         name = "VS" if particle.port_particle else particle.name
-        names[particle] = name[:4]
+        names[particle] = name[:max_length]
     counts = Counter(names.values())
     taken = set(names.values())
     next_number = {}
@@ -336,7 +351,7 @@ def _unique_atom_names(particles, residue_name):
             number += 1
             if candidate not in taken:
                 break
-        if len(candidate) > 4:
+        if max_length is not None and len(candidate) > max_length:
             raise MBuildError(
                 f"Residue {residue_name!r} has too many atoms named {name!r} "
                 "to give each a unique four-character PDB atom name. Group "
@@ -400,11 +415,6 @@ def _find_chain(particle):
     """Return the nearest ancestor (or the particle) with a chain_id, or None."""
     for ancestor in (particle, *particle.ancestors()):
         if ancestor.chain_id is not None:
-            if len(ancestor.chain_id) != 1:
-                raise MBuildError(
-                    f"PDB chain IDs are one character, but {ancestor} has "
-                    f"chain_id {ancestor.chain_id!r}."
-                )
             return ancestor
     return None
 

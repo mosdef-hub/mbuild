@@ -1,22 +1,31 @@
-"""Read PDBx/mmCIF files into mBuild Compounds."""
+"""Read and write mBuild Compounds as PDBx/mmCIF files."""
 
 import logging
-from itertools import groupby
+import re
+import string
+from dataclasses import dataclass, field
+from itertools import count, groupby, product
 from operator import attrgetter
 
 import numpy as np
 
 from mbuild.exceptions import MBuildError
 from mbuild.formats.pdb import (
+    STANDARD_RESIDUES,
     _AtomRecord,
     _box_from_cell,
     _build_compound,
+    _group_particles,
+    _insertion_code,
     _keep_first_alt_locs,
+    _kekule_bond_orders,
     _parse_element,
+    _residue_numbers,
+    _unique_atom_names,
 )
 from mbuild.utils.io import import_
 
-__all__ = ["read_mmcif"]
+__all__ = ["read_mmcif", "write_mmcif"]
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +39,13 @@ _BOND_ORDERS = {"sing": 1.0, "doub": 2.0, "trip": 3.0, "quad": 4.0, "arom": 1.5}
 # others, such as hydrog (hydrogen bonds) and metalc (metal coordination), are
 # not bonds in the topology.
 _COVALENT_CONNECTIONS = ("covale", "disulf", "modres")
+
+# value_order / pdbx_value_order written for each bond order, as spelled in the
+# PDBx/mmCIF dictionary
+_ORDER_NAMES = {1.0: "sing", 2.0: "doub", 3.0: "trip", 4.0: "quad"}
+
+# Written as "." (not applicable); None is written as "?" (unknown)
+_NOT_APPLICABLE = object()
 
 
 def read_mmcif(filename, compound=None, coords_only=False, infer_hierarchy=True):
@@ -113,6 +129,98 @@ def read_mmcif(filename, compound=None, coords_only=False, infer_hierarchy=True)
         coords_only,
         infer_hierarchy,
     )
+
+
+def write_mmcif(compound, filename, residues=None, box=None, include_ports=False):
+    """Write a Compound to a PDBx/mmCIF file.
+
+    Parameters
+    ----------
+    compound : mb.Compound
+        The Compound to write.
+    filename : str
+        Path of the file to write (``.cif``, ``.mmcif`` or ``.pdbx``).
+    residues : str or list of str, optional, default=None
+        Names of the Compounds to write as residues, used for particles with
+        no ``residue_number`` set on them or their ancestors.
+    box : mb.Box, optional, default=None
+        Box written to ``_cell``. If None, ``compound.box`` is used, and if
+        that is None too, no ``_cell`` is written.
+    include_ports : bool, optional, default=False
+        Write the particles of ports, as atoms named ``VS`` in a residue
+        named ``PRT``.
+
+    Notes
+    -----
+    Residues and residue numbers are chosen as in ``write_pdb`` (see
+    ``pdb_residues``), but names are not cut, since mmCIF has no column
+    widths. Atom names repeated within a residue are numbered (``H`` becomes
+    ``H1``, ``H2``, ...), because readers such as OpenMM keep only one atom
+    per name. There are no limits on the number of atoms, residues or chains,
+    and chain IDs can be longer than one character.
+
+    Every residue is written in a chain. Each Compound with a ``chain_id`` is
+    a chain. Residues with no ``chain_id`` are given new chains, with a
+    warning: each molecule with more than one residue, such as a polymer, is
+    its own chain, and molecules of one residue, such as water, ions or a
+    co-solvent, share one chain per residue name. The chain ID is written as
+    ``auth_asym_id`` and, unless an earlier chain used the same ID, as
+    ``label_asym_id``, which must be unique to each chain; the residue number
+    is written as ``auth_seq_id`` and ``label_seq_id``.
+
+    Bonds are written once each: in ``_chem_comp_bond`` for residue names
+    whose residues all have the same bonds, which is where OpenMM reads bond
+    orders, and in ``_struct_conn`` for every other bond, such as those
+    between residues. Aromatic bonds are written in Kekule form, as in
+    ``write_pdb``; the Compound is not changed. Bonds with no order
+    ("unspecified") are written with order ``?``, which ``read_mmcif`` reads
+    as a single bond. Particles with no element get
+    ``?`` as ``type_symbol``, and formal charges are written as
+    ``pdbx_formal_charge``.
+    """
+    if box is None:
+        box = compound.box
+    written = _mmcif_residues(compound, residues, include_ports)
+    residue_of = {p: residue for residue in written for p in residue.particles}
+    bonds = _written_bonds(compound, residue_of)
+    template_bonds = _template_bonds(written, bonds, residue_of)
+
+    lines = ["data_mbuild", "#"]
+    if box is not None:
+        lines += _cell_lines(box)
+    lines += _loop("_atom_site", _ATOM_SITE_ITEMS, _atom_site_rows(written))
+    lines += _loop(
+        "_chem_comp", ["id"], [[r] for r in dict.fromkeys(r.name for r in written)]
+    )
+    lines += _loop(
+        "_chem_comp_bond",
+        ["comp_id", "atom_id_1", "atom_id_2", "value_order"],
+        [
+            [residue_name, name1, name2, _order_name(order)]
+            for residue_name, residue_bonds in template_bonds.items()
+            for name1, name2, order in residue_bonds
+        ],
+    )
+    covered = set(template_bonds)
+    connections = [
+        bond
+        for bond in bonds
+        if residue_of[bond[0]].name not in covered
+        or residue_of[bond[0]] is not residue_of[bond[1]]
+    ]
+    lines += _loop(
+        "_struct_conn",
+        _STRUCT_CONN_ITEMS,
+        [
+            [f"bond{i}", "covale"]
+            + _partner_ids(particle1, residue_of)
+            + _partner_ids(particle2, residue_of)
+            + [_order_name(order)]
+            for i, (particle1, particle2, order) in enumerate(connections, start=1)
+        ],
+    )
+    with open(filename, "w") as f:
+        f.write("\n".join(lines) + "\n")
 
 
 def _cif_rows(block, category):
@@ -292,3 +400,308 @@ def _struct_conn_ids(row, partner, kind):
 def _bond_order(row, item):
     """Return the bond order in ``item`` of ``row``, or 1.0 if none is given."""
     return _BOND_ORDERS.get(_item(row, item).lower(), 1.0)
+
+
+@dataclass
+class _MMCIFResidue:
+    """A residue as ``write_mmcif`` writes it."""
+
+    name: str
+    number: int
+    insertion_code: str
+    chain_id: str  # written as auth_asym_id
+    asym_id: str  # written as label_asym_id, unique to the chain
+    particles: list = field(default_factory=list)
+    atom_names: dict = field(init=False)
+
+    def __post_init__(self):
+        self.atom_names = _unique_atom_names(self.particles, self.name, max_length=None)
+
+
+_ATOM_SITE_ITEMS = [
+    "group_PDB",
+    "id",
+    "type_symbol",
+    "label_atom_id",
+    "label_alt_id",
+    "label_comp_id",
+    "label_asym_id",
+    "label_seq_id",
+    "pdbx_PDB_ins_code",
+    "Cartn_x",
+    "Cartn_y",
+    "Cartn_z",
+    "occupancy",
+    "B_iso_or_equiv",
+    "pdbx_formal_charge",
+    "auth_seq_id",
+    "auth_comp_id",
+    "auth_asym_id",
+    "auth_atom_id",
+    "pdbx_PDB_model_num",
+]
+
+_STRUCT_CONN_ITEMS = (
+    ["id", "conn_type_id"]
+    + [
+        f"{prefix}{partner}_{item}"
+        for partner in ("1", "2")
+        for prefix, item in (
+            ("ptnr", "label_asym_id"),
+            ("ptnr", "label_comp_id"),
+            ("ptnr", "label_seq_id"),
+            ("ptnr", "label_atom_id"),
+            ("ptnr", "auth_asym_id"),
+            ("ptnr", "auth_seq_id"),
+            ("pdbx_ptnr", "PDB_ins_code"),
+        )
+    ]
+    + ["pdbx_value_order"]
+)
+
+
+def _mmcif_residues(compound, residues, include_ports):
+    """Return the residues of a Compound, in chains, as ``write_mmcif`` writes them."""
+    grouped = _group_particles(compound, residues, include_ports)
+    taken = {chain.chain_id for chain in grouped if chain is not None}
+    new_ids = _new_chain_ids(taken)
+    chains = []  # (chain ID, {residue: particles})
+    generated = []
+    for chain, owners in grouped.items():
+        if chain is not None:
+            chains.append((chain.chain_id, owners))
+            continue
+        for molecule_owners in _unlabeled_chains(compound, owners):
+            chain_id = next(new_ids)
+            generated.append(chain_id)
+            chains.append((chain_id, molecule_owners))
+    if generated:
+        logger.warning(
+            f"Residues with no chain_id were given new chains {generated[:5]}"
+            f"{'...' if len(generated) > 5 else ''}: one per molecule of more "
+            "than one residue (such as a polymer), and one per residue name for "
+            "molecules of one residue (such as water or ions). Set chain_id on "
+            "the Compounds to choose the chains."
+        )
+
+    written = []
+    used_asym_ids = set()
+    for chain_id, owners in chains:
+        asym_id = chain_id if chain_id not in used_asym_ids else next(new_ids)
+        used_asym_ids.add(asym_id)
+        numbers = _residue_numbers(list(owners), chain_id)
+        for (owner, particles), number in zip(owners.items(), numbers):
+            written.append(
+                _MMCIFResidue(
+                    name=owner if isinstance(owner, str) else owner.name,
+                    number=number,
+                    insertion_code=_insertion_code(owner),
+                    chain_id=chain_id,
+                    asym_id=asym_id,
+                    particles=particles,
+                )
+            )
+    return written
+
+
+def _unlabeled_chains(compound, owners):
+    """Split residues with no chain into the chains ``write_mmcif`` gives them.
+
+    ``owners`` maps each residue to its particles. Residues joined by bonds
+    form a molecule; a molecule of several residues is one chain, and
+    molecules of one residue are put in one chain per residue name. Chains
+    are returned in the order their first residue appears.
+    """
+    owner_of = {p: owner for owner, particles in owners.items() for p in particles}
+    parent = {owner: owner for owner in owners}
+
+    def root(owner):
+        while parent[owner] is not owner:
+            parent[owner] = parent[parent[owner]]
+            owner = parent[owner]
+        return owner
+
+    for particle1, particle2 in compound.bonds():
+        if particle1 in owner_of and particle2 in owner_of:
+            root1, root2 = root(owner_of[particle1]), root(owner_of[particle2])
+            if root1 is not root2:
+                parent[root2] = root1
+
+    molecules = {}  # root residue -> residues of the molecule
+    for owner in owners:
+        molecules.setdefault(root(owner), []).append(owner)
+    chains = {}  # molecule root, or a residue name -> {residue: particles}
+    for molecule in molecules.values():
+        if len(molecule) > 1:
+            key = molecule[0]
+        else:
+            key = _residue_name(molecule[0])
+        chain = chains.setdefault(key, {})
+        for owner in molecule:
+            chain[owner] = owners[owner]
+    return list(chains.values())
+
+
+def _residue_name(owner):
+    """Return the name of a residue, a Compound or a default name."""
+    return owner if isinstance(owner, str) else owner.name
+
+
+def _new_chain_ids(taken):
+    """Yield chain IDs A, ..., Z, AA, AB, ... not in ``taken``, adding each."""
+    for length in count(1):
+        for letters in product(string.ascii_uppercase, repeat=length):
+            chain_id = "".join(letters)
+            if chain_id not in taken:
+                taken.add(chain_id)
+                yield chain_id
+
+
+def _written_bonds(compound, residue_of):
+    """Return (particle1, particle2, bond order) of every written bond.
+
+    Aromatic bonds are given their Kekule orders.
+    """
+    bonds = [
+        (p1, p2, data["bond_order"])
+        for p1, p2, data in compound.bonds(return_bond_order=True)
+        if p1 in residue_of and p2 in residue_of
+    ]
+    if any(order == 1.5 for *_, order in bonds):
+        kekule = _kekule_bond_orders(compound)
+        bonds = [
+            (p1, p2, kekule.get(frozenset((p1, p2)), order)) for p1, p2, order in bonds
+        ]
+    return bonds
+
+
+def _template_bonds(written, bonds, residue_of):
+    """Return {residue name: bonds} for residue names written in ``_chem_comp_bond``.
+
+    A residue name is included if all its residues have the same bonds within
+    them, given as (atom name 1, atom name 2, bond order).
+    """
+    within = {id(residue): set() for residue in written}
+    for particle1, particle2, order in bonds:
+        residue = residue_of[particle1]
+        if residue is residue_of[particle2]:
+            names = sorted(
+                (residue.atom_names[particle1], residue.atom_names[particle2])
+            )
+            within[id(residue)].add((*names, order))
+    bonds_of = {}  # residue name -> bond sets of its residues
+    for residue in written:
+        bonds_of.setdefault(residue.name, []).append(frozenset(within[id(residue)]))
+    return {
+        name: sorted(sets[0])
+        for name, sets in bonds_of.items()
+        if sets[0] and all(bond_set == sets[0] for bond_set in sets)
+    }
+
+
+def _atom_site_rows(written):
+    """Return the rows of ``_atom_site``, one per particle."""
+    rows = []
+    for residue in written:
+        group = "ATOM" if residue.name in STANDARD_RESIDUES else "HETATM"
+        for particle in residue.particles:
+            atom_name = residue.atom_names[particle]
+            x, y, z = particle.pos * 10
+            charge = None if particle.port_particle else particle.formal_charge
+            rows.append(
+                [
+                    group,
+                    len(rows) + 1,
+                    particle.element.symbol if particle.element else None,
+                    atom_name,
+                    _NOT_APPLICABLE,
+                    residue.name,
+                    residue.asym_id,
+                    residue.number,
+                    residue.insertion_code or None,
+                    f"{x:.3f}",
+                    f"{y:.3f}",
+                    f"{z:.3f}",
+                    "1.00",
+                    "0.00",
+                    charge,
+                    residue.number,
+                    residue.name,
+                    residue.chain_id,
+                    atom_name,
+                    1,
+                ]
+            )
+    return rows
+
+
+def _partner_ids(particle, residue_of):
+    """Return the items of one partner of a ``_struct_conn`` row."""
+    residue = residue_of[particle]
+    return [
+        residue.asym_id,
+        residue.name,
+        residue.number,
+        residue.atom_names[particle],
+        residue.chain_id,
+        residue.number,
+        residue.insertion_code or None,
+    ]
+
+
+def _order_name(order):
+    """Return the value_order of a bond order, or None if it has none."""
+    return _ORDER_NAMES.get(float(order))
+
+
+def _cell_lines(box):
+    """Return the ``_cell`` items of a box, with lengths in Angstroms."""
+    lengths = [length * 10 for length in box.lengths]
+    return [
+        *(f"_cell.length_{axis} {length:.4f}" for axis, length in zip("abc", lengths)),
+        *(
+            f"_cell.angle_{name} {angle:.4f}"
+            for name, angle in zip(("alpha", "beta", "gamma"), box.angles)
+        ),
+        "#",
+    ]
+
+
+def _loop(category, items, rows):
+    """Return the lines of a CIF loop, with columns aligned, or [] if no rows."""
+    if not rows:
+        return []
+    rows = [[_cif_value(value) for value in row] for row in rows]
+    widths = [max(len(row[i]) for row in rows) for i in range(len(items))]
+    lines = ["loop_", *(f"{category}.{item}" for item in items)]
+    lines += [
+        " ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip()
+        for row in rows
+    ]
+    return [*lines, "#"]
+
+
+def _cif_value(value):
+    """Return a value as written in a CIF file, quoted if it needs to be.
+
+    None is written as ``?`` (unknown) and ``_NOT_APPLICABLE`` as ``.``. A
+    value is quoted if it is empty, contains whitespace or quotes, starts
+    with a character CIF reserves (such as ``_`` for item names, as in the
+    bead name ``_A``), or would read as the null values ``.`` or ``?``.
+    """
+    if value is None:
+        return "?"
+    if value is _NOT_APPLICABLE:
+        return "."
+    text = str(value)
+    needs_quotes = (
+        text in ("", "?", ".")
+        or text[0] in "_#$'\";[]"
+        or re.search(r"[\s'\"]", text)
+        or re.match(r"(data|loop|save|global|stop)_", text, re.IGNORECASE)
+    )
+    if not needs_quotes:
+        return text
+    if re.search(r"[\r\n]", text) or ('"' in text and "'" in text):
+        raise MBuildError(f"Cannot write {text!r} as a CIF value.")
+    return f"'{text}'" if '"' in text else f'"{text}"'
