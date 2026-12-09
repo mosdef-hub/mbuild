@@ -164,3 +164,62 @@ class TestPolymer(BaseTest):
         assert n_elements["H"] == n * len(sequence)
         assert n_elements["O"] == n * len(sequence)
         assert abba.n_bonds == n * 2 * len(sequence) + (n * len(sequence) - 1)
+
+    def test_build_sets_bond_orders(self, ethane_monomer):
+        chain = Polymer()
+        chain.add_monomer(
+            ethane_monomer, head_tag=">", tail_tag="<", separation=0.145
+        )
+        chain.build(n=4, add_hydrogens=True)
+        orders = [data["bond_order"] for *_, data in chain.bonds(return_bond_order=True)]
+        assert all(order == 1.0 for order in orders)
+
+    def test_build_sets_double_bond_orders(self, ethane_monomer):
+        chain = Polymer()
+        chain.add_monomer(
+            ethane_monomer,
+            head_tag=">",
+            tail_tag="<",
+            separation=0.134,
+            bond_order=2,
+        )
+        chain.build(n=3, add_hydrogens=False)
+        orders = Counter(
+            data["bond_order"] for *_, data in chain.bonds(return_bond_order=True)
+        )
+        assert orders[2.0] == 2
+        assert 0.0 not in orders
+
+    def test_end_group_bond_orders(self, ethane_monomer):
+        chain = Polymer()
+        chain.add_monomer(
+            ethane_monomer, head_tag=">", tail_tag="<", separation=0.145
+        )
+        end = mb.load("C{*}(=O)O", smiles=True)
+        chain.add_end_groups(end, bond_tag="*", separation=0.15, bond_order=1)
+        chain.build(n=3, add_hydrogens=False)
+        orders = [data["bond_order"] for *_, data in chain.bonds(return_bond_order=True)]
+        assert 0.0 not in orders
+        assert orders.count(2.0) == 2
+
+    def test_head_tail_and_periodic_bond_orders(self, ethane_monomer):
+        ring = Polymer()
+        ring.add_monomer(
+            ethane_monomer, head_tag=">", tail_tag="<", separation=0.145
+        )
+        ring.build(n=4, add_hydrogens=False, bond_head_tail=True)
+        assert all(
+            data["bond_order"] == 1.0
+            for *_, data in ring.bonds(return_bond_order=True)
+        )
+
+        periodic = Polymer()
+        periodic.add_monomer(
+            ethane_monomer, head_tag=">", tail_tag="<", separation=0.145
+        )
+        periodic.build(n=4, add_hydrogens=False)
+        periodic.create_periodic_bond(axis="z")
+        assert all(
+            data["bond_order"] == 1.0
+            for *_, data in periodic.bonds(return_bond_order=True)
+        )
