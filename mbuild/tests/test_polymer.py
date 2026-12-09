@@ -167,11 +167,11 @@ class TestPolymer(BaseTest):
 
     def test_build_sets_bond_orders(self, ethane_monomer):
         chain = Polymer()
-        chain.add_monomer(
-            ethane_monomer, head_tag=">", tail_tag="<", separation=0.145
-        )
+        chain.add_monomer(ethane_monomer, head_tag=">", tail_tag="<", separation=0.145)
         chain.build(n=4, add_hydrogens=True)
-        orders = [data["bond_order"] for *_, data in chain.bonds(return_bond_order=True)]
+        orders = [
+            data["bond_order"] for *_, data in chain.bonds(return_bond_order=True)
+        ]
         assert all(order == 1.0 for order in orders)
 
     def test_build_sets_double_bond_orders(self, ethane_monomer):
@@ -192,25 +192,22 @@ class TestPolymer(BaseTest):
 
     def test_end_group_bond_orders(self, ethane_monomer):
         chain = Polymer()
-        chain.add_monomer(
-            ethane_monomer, head_tag=">", tail_tag="<", separation=0.145
-        )
+        chain.add_monomer(ethane_monomer, head_tag=">", tail_tag="<", separation=0.145)
         end = mb.load("C{*}(=O)O", smiles=True)
         chain.add_end_groups(end, bond_tag="*", separation=0.15, bond_order=1)
         chain.build(n=3, add_hydrogens=False)
-        orders = [data["bond_order"] for *_, data in chain.bonds(return_bond_order=True)]
+        orders = [
+            data["bond_order"] for *_, data in chain.bonds(return_bond_order=True)
+        ]
         assert 0.0 not in orders
         assert orders.count(2.0) == 2
 
     def test_head_tail_and_periodic_bond_orders(self, ethane_monomer):
         ring = Polymer()
-        ring.add_monomer(
-            ethane_monomer, head_tag=">", tail_tag="<", separation=0.145
-        )
+        ring.add_monomer(ethane_monomer, head_tag=">", tail_tag="<", separation=0.145)
         ring.build(n=4, add_hydrogens=False, bond_head_tail=True)
         assert all(
-            data["bond_order"] == 1.0
-            for *_, data in ring.bonds(return_bond_order=True)
+            data["bond_order"] == 1.0 for *_, data in ring.bonds(return_bond_order=True)
         )
 
         periodic = Polymer()

@@ -471,11 +471,11 @@ class Polymer(Compound):
 
         if bond_head_tail:
             force_overlap(
-            self,
-            self.head_port,
-            self.tail_port,
-            bond_order=float(self._head_bond_order),
-        )
+                self,
+                self.head_port,
+                self.tail_port,
+                bond_order=float(self._head_bond_order),
+            )
 
     def add_monomer(
         self,
