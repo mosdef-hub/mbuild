@@ -118,6 +118,12 @@ class Compound:
         periodicity. Defaults to None which is treated as non-periodic.
     element: str, optional, default=None
         The one or two character element symbol
+    formal_charge : int, optional, default=None
+        The formal charge of the particle, in units of the elementary
+        charge. Unlike ``charge``, which holds a partial charge, this is
+        the integer charge used when writing the chemistry of the compound
+        to other tools, such as RDKit. Can only be set on a Compound with no
+        children.
 
     Attributes
     ----------
@@ -133,6 +139,15 @@ class Compound:
         compound is the root of the containment hierarchy.
     referrers : set
         Other compounds that reference this part with labels.
+    residue_number : int or None
+        The residue sequence number of this Compound, when it represents a
+        residue, as in a PDB file. None by default.
+    insertion_code : str or None
+        The one-character insertion code of a residue, as in a PDB file.
+        None by default.
+    chain_id : str or None
+        The ID of the chain this Compound represents, as in a PDB file.
+        None by default.
     boundingbox : mb.Box
         The bounds (xmin, xmax, ymin, ymax, zmin, zmax) of particles in Compound
     center
@@ -155,6 +170,7 @@ class Compound:
         box=None,
         element=None,
         port_particle=False,
+        formal_charge=None,
     ):
         super().__init__()
 
@@ -200,12 +216,22 @@ class Compound:
                 raise MBuildError(
                     "Can't set the mass of a Compound with subcompounds. "
                 )
+            if formal_charge is not None:
+                raise MBuildError(
+                    "Can't set the formal charge of a Compound with subcompounds."
+                )
             self._charge = None
+            self._formal_charge = None
             self._mass = mass
             self.add(subcompounds)
         else:
             self._charge = charge
+            self._formal_charge = _validate_formal_charge(formal_charge)
             self._mass = mass
+
+        self._residue_number = None
+        self._insertion_code = None
+        self._chain_id = None
 
     @classmethod
     def from_bondgraph(cls, bondgraph):
@@ -579,6 +605,77 @@ class Compound:
                 "charge is immutable for Compounds that are "
                 "not at the bottom of the containment hierarchy."
             )
+
+    @property
+    def formal_charge(self):
+        """Return the total formal charge of a compound.
+
+        If the compound contains children compounds, the sum of the formal
+        charges of its particles is returned.
+
+        If the formal charge of a particle has not been set, then the
+        particle's formal charge is None, and it is not used when
+        calculating the total formal charge.
+        """
+        if self._contains_only_ports():
+            return self._formal_charge
+        charges = [p._formal_charge for p in self.particles()]
+        if None in charges:
+            logger.info(
+                f"Some particle of {self} does not have a formal charge. "
+                "They will not be accounted for during this calculation."
+            )
+        filtered_charges = [charge for charge in charges if charge is not None]
+        return sum(filtered_charges) if filtered_charges else None
+
+    @formal_charge.setter
+    def formal_charge(self, value):
+        if self._contains_only_ports():
+            self._formal_charge = _validate_formal_charge(value)
+        else:
+            raise AttributeError(
+                "formal_charge is immutable for Compounds that are "
+                "not at the bottom of the containment hierarchy."
+            )
+
+    @property
+    def residue_number(self):
+        """Return the residue sequence number of this Compound, or None."""
+        return self._residue_number
+
+    @residue_number.setter
+    def residue_number(self, value):
+        if value is not None and (isinstance(value, bool) or int(value) != value):
+            raise ValueError(
+                f"A residue number must be a whole number. You passed {value}."
+            )
+        self._residue_number = None if value is None else int(value)
+
+    @property
+    def insertion_code(self):
+        """Return the insertion code of this Compound, or None."""
+        return self._insertion_code
+
+    @insertion_code.setter
+    def insertion_code(self, value):
+        if value is not None and (not isinstance(value, str) or len(value) != 1):
+            raise ValueError(
+                f"An insertion code must be one character. You passed {value!r}."
+            )
+        self._insertion_code = value
+
+    @property
+    def chain_id(self):
+        """Return the chain ID of this Compound, or None."""
+        return self._chain_id
+
+    @chain_id.setter
+    def chain_id(self, value):
+        if value is not None and (not isinstance(value, str) or not value):
+            raise ValueError(
+                f"A chain ID must be a non-empty string. You passed {value!r}."
+            )
+        self._chain_id = value
 
     def add(
         self,
@@ -3464,6 +3561,10 @@ class Compound:
         newone._box = deepcopy(self._box)
         newone._periodicity = deepcopy(self._periodicity)
         newone._charge = deepcopy(self._charge)
+        newone._formal_charge = self._formal_charge
+        newone._residue_number = self._residue_number
+        newone._insertion_code = self._insertion_code
+        newone._chain_id = self._chain_id
         newone._mass = deepcopy(self._mass)
         if hasattr(self, "index"):
             newone.index = deepcopy(self.index)
@@ -3537,3 +3638,12 @@ def _flatten_list(c_list):
                 yield from _flatten_list(c)
             else:
                 yield c
+
+
+def _validate_formal_charge(value):
+    """Return value as an int, or None; raise if it is not a whole number."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or int(value) != value:
+        raise ValueError(f"A formal charge must be a whole number. You passed {value}.")
+    return int(value)

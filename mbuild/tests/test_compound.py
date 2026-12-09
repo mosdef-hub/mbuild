@@ -2722,3 +2722,48 @@ class TestCompound(BaseTest):
         methane.periodicity = (True, True, True)
         shifted_pos, freud_box = methane.to_freud()
         assert freud_box.Lx == freud_box.Ly == freud_box.Lz == 2.0
+
+    def test_formal_charge_and_residue_metadata(self, tmp_path):
+        c = mb.Particle(name="C", element="C")
+        o1 = mb.Particle(name="O1", element="O", formal_charge=0)
+        o2 = mb.Particle(name="O2", element="O", formal_charge=-1)
+        assert c.formal_charge is None
+        assert o1.formal_charge == 0
+        assert o2.formal_charge == -1
+
+        res = mb.Compound(subcompounds=[c, o1, o2], name="ACT")
+        res.residue_number = 5
+        res.insertion_code = "A"
+        chain = mb.Compound(subcompounds=res, name="A")
+        chain.chain_id = "A"
+        assert res.formal_charge == -1
+        assert chain.formal_charge == -1
+
+        with pytest.raises(MBuildError):
+            mb.Compound(subcompounds=mb.Particle(name="C"), formal_charge=-1)
+        with pytest.raises(AttributeError):
+            res.formal_charge = 0
+        with pytest.raises(ValueError):
+            mb.Particle(name="O", formal_charge=0.5)
+        with pytest.raises(ValueError):
+            mb.Particle(name="O", formal_charge=True)
+        with pytest.raises(ValueError):
+            res.residue_number = 1.5
+        with pytest.raises(ValueError):
+            res.insertion_code = "AB"
+        with pytest.raises(ValueError):
+            chain.chain_id = ""
+
+        cloned = mb.clone(chain)
+        assert cloned.chain_id == "A"
+        assert cloned.children[0].residue_number == 5
+        assert cloned.children[0].insertion_code == "A"
+        assert [p.formal_charge for p in cloned.particles()] == [None, 0, -1]
+
+        json_path = tmp_path / "metadata.json"
+        chain.save(str(json_path), overwrite=True)
+        loaded = mb.load(str(json_path))
+        assert loaded.chain_id == "A"
+        assert loaded.children[0].residue_number == 5
+        assert loaded.children[0].insertion_code == "A"
+        assert [p.formal_charge for p in loaded.particles()] == [None, 0, -1]
