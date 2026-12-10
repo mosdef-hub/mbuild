@@ -470,7 +470,8 @@ class TestMMCIF(BaseTest):
         for a, b in zip(monomers, monomers[1:]):
             polymer.add_bond((a[1], b[0]), bond_order=1.0)
         write_mmcif(polymer, "bonds.cif", residues=["EO"])
-        text = open("bonds.cif").read()
+        with open("bonds.cif") as f:
+            text = f.read()
         assert "EO C O doub" in text
         assert text.count(" covale ") == 2
         orders = [
