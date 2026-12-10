@@ -475,6 +475,94 @@ class TestRandomWalk(BaseTest):
         cos = np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2))
         assert np.isclose(np.arccos(cos), theta, atol=1e-3)
 
+    @staticmethod
+    def _angle(a, b, c, L=None):
+        """Angle a-b-c in radians, minimum image when L is given."""
+        v1, v2 = a - b, c - b
+        if L is not None:
+            v1 -= np.round(v1 / L) * L
+            v2 -= np.round(v2 / L) * L
+        cos = np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2))
+        return np.arccos(np.clip(cos, -1, 1))
+
+    @pytest.mark.parametrize("theta", [1.7, 2.0, 2.6])
+    @pytest.mark.parametrize("site, neighbor", [(0, 1), (4, 3)])
+    def test_link_linear_join_angle_from_chain_end(self, site, neighbor, theta):
+        """A walk linked to a chain end draws the angle at the join from rw_angles."""
+        path = straight_line(spacing=0.25, N=5)
+        hard_sphere_random_walk(
+            path=path,
+            termination=Termination([NumSites(3), NumAttempts(1e4)]),
+            bond_length=0.25,
+            radius=0.1,
+            rw_angles=AnglesSampler("choice", dict(a=[theta])),
+            initial_point=site,
+            connectivity="link-linear",
+            seed=3,
+        )
+        xyz = path.coordinates
+        assert np.isclose(
+            self._angle(xyz[neighbor], xyz[site], xyz[5]), theta, atol=1e-3
+        )
+        assert np.isclose(self._angle(xyz[site], xyz[5], xyz[6]), theta, atol=1e-3)
+
+    @pytest.mark.parametrize("seed", [0, 3, 5, 7])
+    def test_link_linear_join_angle_across_periodic_face(self, seed):
+        """The join angle uses the minimum image of a chain-end bond that crosses a face."""
+        L = 4.0
+        theta = 2.0
+        box = CuboidConstraint(Lx=L, Ly=L, Lz=L, pbc=(True, True, True))
+        path = Path(
+            coordinates=np.array([[L / 2 - 0.1, 0.0, 0.0], [-L / 2 + 0.15, 0.0, 0.0]])
+        )
+        path.add_edge(0, 1, pbc=box.pbc, box_lengths=box.box_lengths)
+        hard_sphere_random_walk(
+            path=path,
+            termination=Termination([NumSites(3), NumAttempts(1e4)]),
+            bond_length=0.25,
+            radius=0.1,
+            rw_angles=AnglesSampler("choice", dict(a=[theta])),
+            initial_point=1,
+            connectivity="link-linear",
+            volume_constraint=box,
+            seed=seed,
+        )
+        xyz = path.coordinates
+        assert np.isclose(self._angle(xyz[0], xyz[1], xyz[2], L), theta, atol=1e-3)
+
+    def test_link_linear_join_angle_distribution(self):
+        """Join angles across many linked chunks follow the sampler, not a sphere."""
+        L = 30.0
+        box = CuboidConstraint(Lx=L, Ly=L, Lz=L, pbc=(True, True, True))
+        path = Path()
+        hard_sphere_random_walk(
+            path=path,
+            bond_length=1.0,
+            radius=0.0,
+            termination=5,
+            volume_constraint=box,
+            seed=1,
+        )
+        joins = []
+        for i in range(400):
+            end = len(path) - 1
+            hard_sphere_random_walk(
+                path=path,
+                bond_length=1.0,
+                radius=0.0,
+                termination=5,
+                initial_point=end,
+                connectivity="link-linear",
+                volume_constraint=box,
+                seed=2 + i,
+            )
+            joins.append((end - 1, end, end + 1))
+        theta = np.array([self._angle(*path.coordinates[list(j)], L) for j in joins])
+        # default rw_angles is uniform on (pi/2, pi); a uniform direction puts
+        # half of all angles below pi/2
+        assert theta.min() >= np.pi / 2 - 1e-3
+        assert np.isclose(theta.mean(), 3 * np.pi / 4, atol=0.08)
+
     @pytest.mark.parametrize("connectivity", ["linear", "link-linear"])
     def test_bond_attributes_across_periodic_face(self, connectivity):
         """Stored bond length and direction use the minimum image under PBC."""

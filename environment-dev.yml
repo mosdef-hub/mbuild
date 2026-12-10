@@ -43,6 +43,6 @@ dependencies:
   - py3Dmol
   - hoomd>=4.0
   - pip:
-      - git+https://github.com/mosdef-hub/gmso.git@main
+      - git+https://github.com/mosdef-hub/gmso.git@develop
       - git+https://github.com/mosdef-hub/foyer.git@main
       - git+https://github.com/mosdef-hub/forcefield-utilities.git@main

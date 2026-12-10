@@ -1334,6 +1334,15 @@ def hard_sphere_random_walk(
     )
     if path is None:  # Create empty path
         path = Path()
+    if (
+        state.attaches_to_path
+        and state.starting_from_site
+        and state.initial_point in path.bond_graph
+    ):
+        neighbors = list(path.bond_graph.neighbors(state.initial_point))
+        # A branch point has no single reference bond, so it keeps a uniform direction
+        if len(neighbors) == 1:
+            state.attach_neighbor_index = neighbors[0]
 
     if termination is None:  # handle default termination args
         raise ValueError(
@@ -1601,6 +1610,10 @@ class RandomWalkState:
         path that this walk starts from
     starting_from_site : bool
         True when initial_point is an index of a site in an existing path
+    attach_neighbor_index : int or None
+        The only bonded neighbor of the site a ``link-linear`` walk starts
+        from, used as the reference for the first bond angle. None when that
+        site has no bonded neighbor or more than one.
     include_compound : mbuild.compound.Compound, default None
         If an mBuild Compound is given, the random walk with include its coordinates
         when checking for overlapping sites.
@@ -1701,6 +1714,7 @@ class RandomWalkState:
                 if self.starting_from_site
                 else self.previous_count - 1
             )
+        self.attach_neighbor_index = None
         self.initial_point_distance = (
             self.bond_length
             if self.attaches_to_path

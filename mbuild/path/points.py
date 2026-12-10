@@ -107,9 +107,11 @@ def get_initial_point(state, existing_points, beads, check_path, next_step):
 
     - A coordinate: check the volume constraint and overlaps before accepting it.
     - A site index, indicated by ``state.starting_from_site``: indexes into
-      ``existing_points``; a new point is generated in a sphere around that
+      ``existing_points``; a new point is generated one bond length from that
       coordinate, filtered by volume constraint and bias, and checked for
-      overlaps.
+      overlaps. If ``state.attach_neighbor_index`` is set, the bond angle with
+      that neighbor is drawn from the angle sampler; otherwise the direction is
+      uniform on a sphere.
     - None with volume_constraint: candidates are sampled from the volume
       constraint's low-density regions and checked for overlaps.
     - None without volume_constraint: candidates are drawn uniformly at
@@ -201,10 +203,20 @@ def get_initial_point(state, existing_points, beads, check_path, next_step):
         # generate point off of current path coordinates
         starting_xyz = existing_points[state.initial_point]
         batch_angles, batch_vectors = generate_trials(state)
-        # TODO: If building from a path with coordinates, can we try to get both pos1 and pos2?
+        if state.attach_neighbor_index is not None:
+            pos1 = starting_xyz
+            pos2 = nearest_image(
+                pos1,
+                existing_points[state.attach_neighbor_index],
+                state.pbc,
+                state.box_lengths,
+            )
+        else:
+            pos1 = None  # will generate sphere of points around pos2
+            pos2 = starting_xyz
         xyzs = next_step(
-            pos1=None,  # will generate sphere of points around pos2
-            pos2=starting_xyz,
+            pos1=pos1,
+            pos2=pos2,
             bond_length=state.initial_point_distance,
             thetas=batch_angles,
             r_vectors=batch_vectors,
