@@ -220,3 +220,48 @@ class TestPolymer(BaseTest):
             data["bond_order"] == 1.0
             for *_, data in periodic.bonds(return_bond_order=True)
         )
+
+    def test_build_does_not_retain_removed_ports(self, ethane_monomer):
+        import gc
+        import weakref
+
+        from mbuild.port import Port
+
+        chain = Polymer()
+        chain.add_monomer(ethane_monomer, head_tag=">", tail_tag="<", separation=0.145)
+        template_monomer = chain._monomers[0]
+        template_port_refs = {
+            p: set(p.referrers) for p in template_monomer.all_ports()
+        }
+        chain.build(n=5, add_hydrogens=True)
+        assert chain.all_ports() == []
+        for monomer in chain.children:
+            for val in monomer.labels.values():
+                if isinstance(val, list):
+                    assert not any(isinstance(item, Port) for item in val)
+                else:
+                    assert not isinstance(val, Port)
+        for port, expected in template_port_refs.items():
+            assert port.referrers == expected
+
+        cloned = mb.clone(chain)
+        assert cloned.all_ports() == []
+
+        # Verify a pre-ported monomer with leftover remove_bond ports is also pruned.
+        monomer = mb.load("CC", smiles=True)
+        particles = list(monomer.particles())
+        h_atoms = [p for p in particles if p.name == "H"]
+        c_atoms = [p for p in particles if p.name == "C"]
+        monomer.add(mb.Port(anchor=c_atoms[0], orientation=[1, 0, 0], separation=0.07), "up")
+        monomer.add(mb.Port(anchor=c_atoms[1], orientation=[-1, 0, 0], separation=0.07), "down")
+        monomer.remove([h_atoms[0], h_atoms[-1]])
+        preported = Polymer(monomers=[monomer])
+        preported.build(n=5, add_hydrogens=True)
+        assert preported.all_ports() == []
+        extra_port = mb.Port(anchor=c_atoms[0], orientation=[0, 1, 0], separation=0.07)
+        preported.add(extra_port, label="temp_port")
+        port_ref = weakref.ref(extra_port)
+        preported.remove(extra_port)
+        del extra_port
+        gc.collect()
+        assert port_ref() is None

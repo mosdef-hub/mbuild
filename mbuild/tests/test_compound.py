@@ -2772,3 +2772,41 @@ class TestCompound(BaseTest):
         comp2 = mb.clone(comp)
         for p1, p2 in zip(comp.particles(), comp2.particles()):
             assert p1.particle_tag == p2.particle_tag
+
+    def test_clone_referrers_do_not_mutate_template(self, ethane):
+        template_referrers = {
+            child: set(child.referrers) for child in ethane.children
+        }
+        cloned = mb.clone(ethane)
+        for child, expected in template_referrers.items():
+            assert child.referrers == expected
+        for label, target in cloned.labels.items():
+            if isinstance(target, list):
+                for subpart in target:
+                    assert cloned in subpart.referrers
+                    assert ethane not in subpart.referrers
+            else:
+                assert cloned in target.referrers
+                assert ethane not in target.referrers
+
+    def test_remove_cleans_list_labels_and_cloned_ports(self):
+        comp = mb.load("CC", smiles=True)
+        c0 = comp["C[0]"]
+        port = mb.Port(anchor=c0, orientation=[0, 1, 0], separation=0.07)
+        comp.add(port, label="up")
+        cloned = mb.clone(comp)
+        cloned_port = cloned["up"]
+        cloned.remove(cloned_port)
+        assert "up" not in cloned.labels
+        assert cloned_port not in cloned.children
+
+        h0 = cloned["H[0]"]
+        cloned.remove(h0)
+        assert "H[0]" not in cloned.labels
+        assert h0 not in cloned.labels["all-Hs"]
+        # Ghost port from removing H[0] is pruned from all-ports too.
+        assert all(p.parent is cloned for p in cloned.labels.get("all-ports", []))
+        # Adding another auto-numbered port after removal does not collide.
+        extra = mb.Port(anchor=cloned["C[0]"], orientation=[0, 0, 1], separation=0.07)
+        cloned.add(extra, label="port[$]")
+        assert extra in cloned.labels["all-ports"]

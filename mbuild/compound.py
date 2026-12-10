@@ -928,6 +928,9 @@ class Compound(object):
             count = len(self.labels[all_label])
             self.labels[all_label].append(new_child)
             label = label_pattern.format(count)
+            while label in self.labels:
+                count += 1
+                label = label_pattern.format(count)
 
         if not replace and label in self.labels:
             raise MBuildError(f'Label "{label}" already exists in {self}.')
@@ -1006,6 +1009,11 @@ class Compound(object):
                 self._remove_references(obj)
 
         objs_to_remove = objs_to_remove - ports_removed
+
+        if not objs_to_remove:
+            if reset_labels:
+                self.reset_labels()
+            return
 
         # Get particles to remove
         particles_to_remove = set(
@@ -1135,6 +1143,16 @@ class Compound(object):
                     if referred_part is removed_part:
                         del referrer.labels[label]
                         referrers_to_remove.add(referrer)
+                    elif isinstance(referred_part, list):
+                        if any(p is removed_part for p in referred_part):
+                            remaining = [
+                                p for p in referred_part if p is not removed_part
+                            ]
+                            if remaining:
+                                referrer.labels[label] = remaining
+                            else:
+                                del referrer.labels[label]
+                            referrers_to_remove.add(referrer)
         removed_part.referrers -= referrers_to_remove
 
         # Remove labels in this part pointing into the hierarchy.
@@ -2827,18 +2845,17 @@ class Compound(object):
         if self.labels:
             for label, compound in self.labels.items():
                 if not isinstance(compound, list):
-                    newone.labels[label] = compound._clone(clone_of, root_container)
-                    compound.referrers.add(clone_of[compound])
+                    cloned_compound = compound._clone(clone_of, root_container)
+                    newone.labels[label] = cloned_compound
+                    cloned_compound.referrers.add(newone)
                 else:
                     # compound is a list of compounds, so we create an empty
                     # list, and add the clones of the original list elements.
                     newone.labels[label] = []
                     for subpart in compound:
-                        newone.labels[label].append(
-                            subpart._clone(clone_of, root_container)
-                        )
-                        # Referrers must have been handled already, or the will
-                        # be handled
+                        cloned_subpart = subpart._clone(clone_of, root_container)
+                        newone.labels[label].append(cloned_subpart)
+                        cloned_subpart.referrers.add(newone)
 
         return newone
 
