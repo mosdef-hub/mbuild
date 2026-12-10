@@ -108,6 +108,7 @@ class Polymer(Compound):
             )
         self._port_labels = ["up", "down"]
         self._headtail = [None, None]
+        self._head_bond_order = 1
         self.head_port = None
         self.tail_port = None
 
@@ -317,6 +318,8 @@ class Polymer(Compound):
 
         # 'A': monomer_1, 'B': monomer_2....
         seq_map = dict(zip(unique_seq_ids, self._monomers))
+        seq_bond_order = dict(zip(unique_seq_ids, self._monomer_bond_orders))
+        self._head_bond_order = seq_bond_order[sequence[0]]
         last_part = None
         site_count = 0 if not self._end_groups[0] else 1
         for n_added, seq_item in enumerate(it.cycle(sequence)):
@@ -353,6 +356,7 @@ class Polymer(Compound):
                     move_this=this_part,
                     from_positions=this_part.labels[self._port_labels[0]],
                     to_positions=last_part.labels[self._port_labels[1]],
+                    bond_order=float(seq_bond_order[seq_item]),
                 )
                 if coordinates is not None:
                     try:
@@ -400,6 +404,7 @@ class Polymer(Compound):
                     move_this=compound,
                     from_positions=compound.labels["up"],
                     to_positions=head_tail[i],
+                    bond_order=float(self._end_group_bond_orders[i]),
                 )
                 if coordinates is not None:
                     head = anchor_particle.pos
@@ -433,7 +438,9 @@ class Polymer(Compound):
                     head_tail[i].update_separation(0.0547)
                     hydrogen["up"].update_separation(0.0547)
                     head_tail[i].parent.add(hydrogen)
-                    force_overlap(hydrogen, hydrogen["up"], head_tail[i])
+                    force_overlap(
+                        hydrogen, hydrogen["up"], head_tail[i], bond_order=1.0
+                    )
                     head_tail[i] = None
                 else:
                     # if None, hoist port to polymer level
@@ -463,7 +470,12 @@ class Polymer(Compound):
             self.add(self.end_groups[1])
 
         if bond_head_tail:
-            force_overlap(self, self.head_port, self.tail_port)
+            force_overlap(
+                self,
+                self.head_port,
+                self.tail_port,
+                bond_order=float(self._head_bond_order),
+            )
 
     def add_monomer(
         self,
@@ -719,7 +731,12 @@ class Polymer(Compound):
         else:
             raise ValueError("axis must be either: 'x', 'y', or 'z'")
 
-        force_overlap(self, self.head_port, self.tail_port)
+        force_overlap(
+            self,
+            self.head_port,
+            self.tail_port,
+            bond_order=float(self._head_bond_order),
+        )
 
     @classmethod
     def from_big_smiles(
