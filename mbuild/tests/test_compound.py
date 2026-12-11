@@ -2808,3 +2808,32 @@ class TestCompound(BaseTest):
         extra = mb.Port(anchor=cloned["C[0]"], orientation=[0, 0, 1], separation=0.07)
         cloned.add(extra, label="port[$]")
         assert extra in cloned.labels["all-ports"]
+
+    def test_clone_fields_do_not_alias(self, ethane):
+        ethane.box = mb.Box([2.0, 3.0, 4.0])
+        ethane[0]._tag = {"group": [1, 2]}
+        ethane[0].index = [0, 1]
+        ethane[1].pos = (1.0, 2.0, 3.0)
+        cloned = mb.clone(ethane)
+
+        assert cloned.box is not ethane.box
+        assert cloned.box.vectors is not ethane.box.vectors
+        assert np.allclose(cloned.box.vectors, ethane.box.vectors)
+        cloned.box.precision = 2
+        assert ethane.box.precision == 6
+
+        for orig_p, clone_p in zip(ethane.particles(), cloned.particles()):
+            if isinstance(orig_p._pos, np.ndarray):
+                assert clone_p._pos is not orig_p._pos
+            assert np.allclose(clone_p._pos, orig_p._pos)
+            assert clone_p.element == orig_p.element
+
+        cloned[0]._tag["group"].append(3)
+        assert ethane[0]._tag == {"group": [1, 2]}
+        cloned[0].index.append(2)
+        assert ethane[0].index == [0, 1]
+        assert cloned[1]._pos == (1.0, 2.0, 3.0)
+
+        orig_pos0 = ethane[0].pos.copy()
+        cloned[0].pos[0] += 5.0
+        assert np.allclose(ethane[0].pos, orig_pos0)

@@ -147,3 +147,25 @@ class TestBox(BaseTest):
         assert np.all(
             np.isclose(list(box.bravais_parameters), [a, b, c, alpha, beta, gamma])
         )
+
+    @pytest.mark.parametrize(
+        "box",
+        [
+            mb.Box([2.0, 3.0, 4.0]),
+            mb.Box(lengths=[3.0, 6.0, 7.0], angles=[97.0, 99.0, 120.0]),
+        ],
+    )
+    def test_copy(self, box):
+        copied = box.copy()
+        assert copied is not box
+        assert copied.vectors is not box.vectors
+        assert np.allclose(copied.vectors, box.vectors)
+        assert np.allclose(copied.lengths, box.lengths)
+        assert np.allclose(copied.angles, box.angles)
+        assert np.allclose(copied.tilt_factors, box.tilt_factors)
+
+        orig_vectors = box.vectors.copy()
+        copied.vectors[0, 0] += 1.0
+        assert np.allclose(box.vectors, orig_vectors)
+        copied.precision = 2
+        assert box.precision == 6
