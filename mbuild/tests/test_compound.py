@@ -2477,6 +2477,115 @@ class TestCompound(BaseTest):
             in caplog.text
         )
 
+    def test_box_size_warning_orthogonal(self, caplog, ethane):
+        compound = Compound()
+        compound.add(Compound(name="A", pos=[0.0, 0.0, 0.0]))
+        compound.add(Compound(name="B", pos=[1.0, 2.0, 0.5]))
+
+        # Fits cleanly in all dimensions -> no warning
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="mbuild"):
+            compound.box = Box(lengths=[2.0, 3.0, 1.0])
+        assert not caplog.records
+
+        # Smaller in y only (Lx > dx, Ly < dy) -> must warn (regression for
+        # tuple lexicographic comparison in box.setter)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="mbuild"):
+            compound.box = Box(lengths=[5.0, 1.0, 5.0])
+        assert any(
+            "outside of the defined simulation box" in r.message for r in caplog.records
+        )
+
+        # Adding a particle that exceeds box -> must warn unless disabled
+        compound.box = Box(lengths=[2.0, 3.0, 1.0])
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="mbuild"):
+            compound.add(Compound(name="C", pos=[0.0, 5.0, 0.0]), check_box_size=False)
+        assert not caplog.records
+
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="mbuild"):
+            compound.add(Compound(name="D", pos=[0.0, 6.0, 0.0]))
+        assert any(
+            "outside of the defined simulation box" in r.message for r in caplog.records
+        )
+
+        # Exact bounding box should not trigger a false warning
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="mbuild"):
+            ethane.box = ethane.get_boundingbox()
+        assert not caplog.records
+
+    @pytest.mark.parametrize(
+        "angles,frac_pos",
+        [
+            ([90.0, 90.0, 60.0], [0.9, 0.9, 0.0]),
+            ([90.0, 90.0, 120.0], [0.9, 0.0, 0.0]),
+            ([70.0, 80.0, 60.0], [0.85, 0.85, 0.85]),
+        ],
+    )
+    def test_box_size_warning_non_orthogonal_inside(self, caplog, angles, frac_pos):
+        box = Box(lengths=[1.0, 1.0, 1.0], angles=angles)
+        pos_a = np.zeros(3)
+        if angles[2] == 120.0:
+            # Two points near opposite corners of the obtuse cell: Cartesian
+            # x-span is 1.35 > Lx=1.0, yet fractional span is (0.9, 0.9, 0.0)
+            pos_a = 0.9 * box.vectors[1]
+        pos_b = np.asarray(frac_pos) @ box.vectors
+
+        # Verify box.setter does not emit a false positive warning
+        compound = Compound()
+        compound.add(Compound(name="A", pos=pos_a))
+        compound.add(Compound(name="B", pos=pos_b))
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="mbuild"):
+            compound.box = box
+        assert not caplog.records
+
+        # Verify Compound.add does not emit a false positive warning
+        compound2 = Compound(box=box)
+        compound2.add(Compound(name="A", pos=pos_a))
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="mbuild"):
+            compound2.add(Compound(name="B", pos=pos_b))
+        assert not caplog.records
+
+    @pytest.mark.parametrize(
+        "angles,outside_pos",
+        [
+            # gamma=60 -> perpendicular height is sin(60)=0.866 < 0.95 < Ly=1.0
+            ([90.0, 90.0, 60.0], [0.0, 0.95, 0.0]),
+            # gamma=120 -> slanted face crossed even though dx=0.6, dy=0.7 < 1.0
+            ([90.0, 90.0, 120.0], [0.6, 0.7, 0.0]),
+            # alpha=beta=60, gamma=90 -> v3_z = sqrt(0.5) = 0.707 < 0.9 < Lz=1.0
+            ([60.0, 60.0, 90.0], [0.0, 0.0, 0.9]),
+        ],
+    )
+    def test_box_size_warning_non_orthogonal_outside(self, caplog, angles, outside_pos):
+        box = Box(lengths=[1.0, 1.0, 1.0], angles=angles)
+
+        # Verify box.setter emits a warning
+        compound = Compound()
+        compound.add(Compound(name="A", pos=[0.0, 0.0, 0.0]))
+        compound.add(Compound(name="B", pos=outside_pos))
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="mbuild"):
+            compound.box = box
+        assert any(
+            "outside of the defined simulation box" in r.message for r in caplog.records
+        )
+
+        # Verify Compound.add emits a warning
+        compound2 = Compound(box=box)
+        compound2.add(Compound(name="A", pos=[0.0, 0.0, 0.0]))
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="mbuild"):
+            compound2.add(Compound(name="B", pos=outside_pos))
+        assert any(
+            "outside of the defined simulation box" in r.message for r in caplog.records
+        )
+
     def test_get_boundingbox_extrema(self):
         h1 = mb.Compound()
         h2 = mb.Compound()
