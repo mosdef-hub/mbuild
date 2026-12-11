@@ -2844,6 +2844,5 @@ class TestCompound(BaseTest):
         assert chain.n_particles == n_particles_before
         assert chain.n_bonds == n_bonds_before
         assert all(
-            isinstance(child, mb.Port) or not child.children
-            for child in chain.children
+            isinstance(child, mb.Port) or not child.children for child in chain.children
         )

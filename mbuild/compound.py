@@ -1215,7 +1215,10 @@ class Compound(object):
                         referrer.labels[label] = kept
                     else:
                         del referrer.labels[label]
-            elif referred_part in removed_parts and referred_part not in referrer_ancestors:
+            elif (
+                referred_part in removed_parts
+                and referred_part not in referrer_ancestors
+            ):
                 del referrer.labels[label]
                 referred_part.referrers.discard(referrer)
 
