@@ -2808,3 +2808,33 @@ class TestCompound(BaseTest):
         extra = mb.Port(anchor=cloned["C[0]"], orientation=[0, 0, 1], separation=0.07)
         cloned.add(extra, label="port[$]")
         assert extra in cloned.labels["all-ports"]
+
+    def test_n_direct_bonds_matches_direct_bonds(self):
+        for smiles in ("C", "CC", "c1ccccc1", "CC(=O)O", "CC(c1ccccc1)"):
+            mol = mb.load(smiles, smiles=True)
+            for particle in mol.particles():
+                expected = len(particle.direct_bonds(graph_depth=1))
+                assert particle.n_direct_bonds == expected
+        solo = mb.Compound(name="Ar")
+        assert solo.n_direct_bonds == 0
+        container = mb.Compound()
+        container.add(mb.Compound(name="A"))
+        container.add(mb.Compound(name="B"))
+        assert container[0].n_direct_bonds == 0
+
+    def test_batch_add_merges_bond_graphs(self):
+        c1 = mb.load("C=C", smiles=True)
+        c2 = mb.load("CC", smiles=True)
+        parent = mb.Compound(name="parent")
+        parent.bond_graph.add_node(parent)
+        parent.add([c1, c2])
+
+        assert not parent.bond_graph.has_node(parent)
+        assert c1.bond_graph is None
+        assert c2.bond_graph is None
+        assert parent.n_bonds == 12
+        bond_orders = [
+            data.get("bond_order") for _, _, data in parent.bond_graph.edges(data=True)
+        ]
+        assert 2.0 in bond_orders
+        assert 1.0 in bond_orders

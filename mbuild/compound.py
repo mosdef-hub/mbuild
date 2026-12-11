@@ -826,9 +826,8 @@ class Compound(object):
         check_box_size : bool, optional, default=True
             Checks and warns if compound box is smaller than its bounding box after adding new_child.
         """
-        # Support batch add via lists, tuples and sets.
-        # If iterable, we will first compose all the bondgraphs of individual
-        # Compounds in the list for efficiency
+        # Support batch add via lists, tuples, and sets.
+        # If iterable, merge child bond graphs directly into self.root.bond_graph.
         from mbuild.port import Port
 
         if isinstance(new_child, Iterable) and not isinstance(new_child, str):
@@ -841,29 +840,15 @@ class Compound(object):
                         "the list-like object of child Compounds. "
                         f"total length of labels: {len(label_list)}, new_child: {len(new_child)}."
                     )
-            temp_bond_graphs = []
-            for child in compound_list:
-                # create a list of bond graphs of the children to add
-                if containment:
-                    if child.bond_graph and not isinstance(self, Port):
-                        temp_bond_graphs.append(child.bond_graph)
-
-            # compose children bond_graphs; make sure we actually have graphs to compose
-            children_bond_graph = None
-            if len(temp_bond_graphs) != 0:
-                children_bond_graph = nx.compose_all(temp_bond_graphs)
-
-            if (
-                temp_bond_graphs
-                and not isinstance(self, Port)
-                and children_bond_graph is not None
-            ):
-                # If anything is added at self level, it is no longer a particle
-                # search for self in self.root.bond_graph and remove self
-                if self.root.bond_graph.has_node(self):
-                    self.root.bond_graph.remove_node(self)
-                # Merge the bond graph of all the children into the root's
-                self.root.bond_graph.update(children_bond_graph)
+            if containment and not isinstance(self, Port):
+                root_bg = self.root.bond_graph
+                for child in compound_list:
+                    bg = child.bond_graph
+                    if bg:
+                        # Once self contains children, it is no longer a particle.
+                        if root_bg.has_node(self):
+                            root_bg.remove_node(self)
+                        root_bg.update(bg)
             for i, child in enumerate(compound_list):
                 child.bond_graph = None
                 if label is not None:
@@ -1288,15 +1273,18 @@ class Compound(object):
         int
             The number of compounds this compound is directly bonded to.
         """
-        if list(self.particles()) != [self]:
+        if self.children:
             raise MBuildError(
                 "The direct_bonds method can only "
                 "be used on compounds at the bottom of their hierarchy."
             )
-        if self.direct_bonds(graph_depth=1):
-            return len(self.direct_bonds(graph_depth=1))
-        else:
+        if not self.parent:
             return 0
+        bond_graph = self.root.bond_graph
+        if bond_graph is None or not bond_graph.has_node(self):
+            return 0
+        neighbors = bond_graph[self]
+        return len(neighbors) - (1 if self in neighbors else 0)
 
     @property
     def n_bonds(self):
