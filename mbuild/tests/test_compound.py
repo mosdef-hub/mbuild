@@ -2808,3 +2808,42 @@ class TestCompound(BaseTest):
         extra = mb.Port(anchor=cloned["C[0]"], orientation=[0, 0, 1], separation=0.07)
         cloned.add(extra, label="port[$]")
         assert extra in cloned.labels["all-ports"]
+
+    def test_get_child_indices_multiple_children(self, ethane):
+        container = mb.Compound(name="pair")
+        c1 = mb.clone(ethane)
+        c2 = mb.clone(ethane)
+        container.add([c1, c2])
+        assert container.get_child_indices(c1) == list(range(c1.n_particles))
+        assert container.get_child_indices(c2) == list(
+            range(c1.n_particles, c1.n_particles + c2.n_particles)
+        )
+        with pytest.raises(ValueError):
+            container.get_child_indices(ethane)
+
+    def test_batch_remove_and_flatten_preserve_topology(self):
+        chain = mb.Compound(name="chain")
+        units = [mb.load("CC", smiles=True) for _ in range(10)]
+        chain.add(units)
+        for i in range(9):
+            chain.add_bond((units[i]["C[1]"], units[i + 1]["C[0]"]))
+
+        # Batch remove half the units and verify labels and parents are cleaned up.
+        to_drop = units[:5]
+        chain.remove(to_drop)
+        assert chain.n_particles == 5 * 8
+        assert len(chain.children) == 5
+        for unit in to_drop:
+            assert unit.parent is None
+            assert unit not in chain.labels.get("all-Compounds", [])
+
+        # Flatten remaining hierarchy and verify particles and bonds are preserved.
+        n_particles_before = chain.n_particles
+        n_bonds_before = chain.n_bonds
+        chain.flatten(inplace=True)
+        assert chain.n_particles == n_particles_before
+        assert chain.n_bonds == n_bonds_before
+        assert all(
+            isinstance(child, mb.Port) or not child.children
+            for child in chain.children
+        )
