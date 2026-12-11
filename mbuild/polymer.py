@@ -350,6 +350,8 @@ class Polymer(Compound):
                         this_part.rotate(around=normal, theta=angle)
                     this_part.translate_to(coordinates[site_count])
             else:
+                # Capture the tail anchor before force_overlap removes the port.
+                this_part_tail = this_part.labels[self._port_labels[0]].anchor
                 # Transform this part, such that its bottom port is rotated
                 # and translated to the last parts top port.
                 force_overlap(
@@ -362,7 +364,6 @@ class Polymer(Compound):
                     try:
                         this_part.translate_to(coordinates[site_count])
                         this_part_head = this_part.labels[self._port_labels[1]].anchor
-                        this_part_tail = this_part.labels[self._port_labels[0]].anchor
                         # Get this parts head-tail vector (head port pos - tail port pos)
                         if this_part_tail == this_part_head:
                             pass
@@ -391,8 +392,14 @@ class Polymer(Compound):
             site_count += 1
             if n_added == n * len(sequence) - 1:
                 break
-        self.head_port = first_part["up"] if not first_part["up"].used else None
-        self.tail_port = last_part["down"] if not last_part["down"].used else None
+        head_port = first_part.labels.get("up")
+        self.head_port = (
+            head_port if (head_port is not None and not head_port.used) else None
+        )
+        tail_port = last_part.labels.get("down")
+        self.tail_port = (
+            tail_port if (tail_port is not None and not tail_port.used) else None
+        )
 
         head_tail = [self.head_port, self.tail_port]
         for i, compound in enumerate(self._end_groups):
@@ -455,12 +462,6 @@ class Polymer(Compound):
             elif head_tail[i] is None and i == 1:
                 self.tail_port = None
 
-        port_ids = [
-            id(x) for x in self.available_ports()
-        ]  # prevent overlooking down port and incorrectly removing
-        for port in self.all_ports():
-            if id(port) not in port_ids:
-                self.remove(port)
         if self.end_groups[0]:
             self.add(self.end_groups[0])
         # Preserve sequence order while composing repeat-unit bond graphs once.
@@ -468,6 +469,15 @@ class Polymer(Compound):
         self.add(repeat_compounds, label=monomer_labels)
         if self.end_groups[1]:
             self.add(self.end_groups[1])
+
+        port_ids = {
+            id(x) for x in self.available_ports()
+        }  # prevent overlooking down port and incorrectly removing
+        ports_to_remove = [
+            port for port in self.all_ports() if id(port) not in port_ids
+        ]
+        if ports_to_remove:
+            self.remove(ports_to_remove)
 
         if bond_head_tail:
             force_overlap(
