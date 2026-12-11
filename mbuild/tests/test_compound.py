@@ -2774,9 +2774,7 @@ class TestCompound(BaseTest):
             assert p1.particle_tag == p2.particle_tag
 
     def test_clone_referrers_do_not_mutate_template(self, ethane):
-        template_referrers = {
-            child: set(child.referrers) for child in ethane.children
-        }
+        template_referrers = {child: set(child.referrers) for child in ethane.children}
         cloned = mb.clone(ethane)
         for child, expected in template_referrers.items():
             assert child.referrers == expected

@@ -230,9 +230,7 @@ class TestPolymer(BaseTest):
         chain = Polymer()
         chain.add_monomer(ethane_monomer, head_tag=">", tail_tag="<", separation=0.145)
         template_monomer = chain._monomers[0]
-        template_port_refs = {
-            p: set(p.referrers) for p in template_monomer.all_ports()
-        }
+        template_port_refs = {p: set(p.referrers) for p in template_monomer.all_ports()}
         chain.build(n=5, add_hydrogens=True)
         assert chain.all_ports() == []
         for monomer in chain.children:
@@ -252,8 +250,12 @@ class TestPolymer(BaseTest):
         particles = list(monomer.particles())
         h_atoms = [p for p in particles if p.name == "H"]
         c_atoms = [p for p in particles if p.name == "C"]
-        monomer.add(mb.Port(anchor=c_atoms[0], orientation=[1, 0, 0], separation=0.07), "up")
-        monomer.add(mb.Port(anchor=c_atoms[1], orientation=[-1, 0, 0], separation=0.07), "down")
+        monomer.add(
+            mb.Port(anchor=c_atoms[0], orientation=[1, 0, 0], separation=0.07), "up"
+        )
+        monomer.add(
+            mb.Port(anchor=c_atoms[1], orientation=[-1, 0, 0], separation=0.07), "down"
+        )
         monomer.remove([h_atoms[0], h_atoms[-1]])
         preported = Polymer(monomers=[monomer])
         preported.build(n=5, add_hydrogens=True)
