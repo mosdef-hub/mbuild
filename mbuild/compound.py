@@ -756,18 +756,12 @@ class Compound:
                         "compound box with that of Compound being added."
                     )
 
-        # Check that bounding box is within box after adding compound
-        if (
-            self.box
-            and check_box_size
-            and (
-                np.array(self.box.lengths) < np.array(self.get_boundingbox().lengths)
-            ).any()
-        ):
+        # Check that particle span fits within box after adding compound
+        if self.box and check_box_size and self._particles_exceed_box(self.box):
             logger.warning(
-                "After adding new Compound, Compound.box.lengths < "
-                "Compound.boundingbox.lengths. There may be particles "
-                "outside of the defined simulation box"
+                "After adding new Compound, particles exceed the dimensions "
+                "of Compound.box. There may be particles outside of the "
+                "defined simulation box."
             )
 
     def remove(self, objs_to_remove, reset_labels=False):
@@ -1305,16 +1299,24 @@ class Compound:
         if self.port_particle and box is not None:
             raise ValueError("Ports cannot have a box")
         # Make sure the box is bigger than the bounding box
-        if (
-            box is not None
-            and np.asarray(box.lengths < self.get_boundingbox().lengths).any()
-        ):
+        if box is not None and self._particles_exceed_box(box):
             logger.warning(
-                "Compound.box.lengths < Compound.boundingbox.lengths. "
+                "Compound particles exceed the dimensions of Compound.box. "
                 "There may be particles outside of the defined "
                 "simulation box."
             )
         self._box = box
+
+    def _particles_exceed_box(self, box):
+        """Return True if the compound's fractional span exceeds ``box``."""
+        xyz = self.xyz
+        if xyz.shape[0] <= 1:
+            return False
+        frac = np.linalg.solve(box.vectors.T, xyz.T).T
+        frac_span = frac.max(axis=0) - frac.min(axis=0)
+        lengths = np.asarray(box.lengths, dtype=float)
+        tol = 10.0 ** (-box.precision) + 1e-12 * lengths
+        return bool(np.any(frac_span * lengths > lengths + tol))
 
     @property
     def element(self):
