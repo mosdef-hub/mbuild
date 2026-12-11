@@ -2834,8 +2834,7 @@ class TestCompound(BaseTest):
         assert c2.bond_graph is None
         assert parent.n_bonds == 12
         bond_orders = [
-            data.get("bond_order")
-            for _, _, data in parent.bond_graph.edges(data=True)
+            data.get("bond_order") for _, _, data in parent.bond_graph.edges(data=True)
         ]
         assert 2.0 in bond_orders
         assert 1.0 in bond_orders
