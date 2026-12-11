@@ -20,7 +20,7 @@ import mbuild as mb
 from mbuild.box import Box
 from mbuild.exceptions import MBuildError
 from mbuild.formats.json_formats import compound_from_json, compound_to_json
-from mbuild.formats.mmcif import read_mmcif
+from mbuild.formats.mmcif import read_mmcif, write_mmcif
 from mbuild.formats.pdb import read_pdb, write_pdb
 from mbuild.utils.io import import_, is_available
 
@@ -1085,6 +1085,7 @@ def save(
     --------
     formats.cassandramcf.write_mcf : Write to Cassandra MCF format
     formats.pdb.write_pdb : Write to a PDB file
+    formats.mmcif.write_mmcif : Write to a PDBx/mmCIF file
     formats.json_formats.compound_to_json : Write to a json file
     """
     if os.path.exists(filename) and not overwrite:
@@ -1128,6 +1129,15 @@ def save(
 
     elif extension == ".pdb":
         write_pdb(
+            compound,
+            filename,
+            residues=residues,
+            box=box,
+            include_ports=include_ports,
+            **kwargs,
+        )
+    elif extension in (".cif", ".mmcif", ".pdbx"):
+        write_mmcif(
             compound,
             filename,
             residues=residues,

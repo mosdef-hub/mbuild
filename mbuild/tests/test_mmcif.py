@@ -5,9 +5,10 @@ import pytest
 
 import mbuild as mb
 from mbuild.exceptions import MBuildError
-from mbuild.formats.mmcif import read_mmcif
+from mbuild.formats.mmcif import read_mmcif, write_mmcif
+from mbuild.path import straight_line
 from mbuild.tests.base_test import BaseTest
-from mbuild.utils.io import get_fn
+from mbuild.utils.io import get_fn, has_openmm, has_rdkit
 
 ATOM_SITE_ITEMS = [
     "group_PDB",
@@ -49,6 +50,37 @@ ACETATE = [
     ("O", "O1", ".", "ACT", "A", 1, "?", 2.2, 1.0, 0.0, 0, 52, "B", 1),
     ("O", "O2", ".", "ACT", "A", 1, "?", 2.2, -1.0, 0.0, -1, 52, "B", 1),
 ]
+
+
+def _rewrite(compound, name="first.cif", **kwargs):
+    """Write, read and write again; return the loaded Compound."""
+    compound.save(name, **kwargs)
+    loaded = mb.load(name, backend="internal")
+    loaded.save("second.cif", **kwargs)
+    with open(name) as first, open("second.cif") as second:
+        assert first.read() == second.read()
+    return loaded
+
+
+def _chain(residues, chain_id=None):
+    chain = mb.Compound(residues)
+    chain.chain_id = chain_id
+    return chain
+
+
+def _monomer(name, x, y=0.0):
+    monomer = mb.Compound(
+        [mb.Particle(name="C", element="C", pos=[x, y, 0])], name=name
+    )
+    return monomer
+
+
+def _polymer(n, y):
+    monomers = [_monomer("EO", 0.15 * i, y) for i in range(n)]
+    polymer = mb.Compound(monomers, name="PEG")
+    for a, b in zip(monomers, monomers[1:]):
+        polymer.add_bond((a[0], b[0]), bond_order=1.0)
+    return polymer
 
 
 def _bond_orders(compound):
@@ -311,3 +343,170 @@ class TestMMCIF(BaseTest):
         assert [chain.chain_id for chain in compound.children] == chain_ids
         numbers = [r.residue_number for c in compound.children for r in c.children]
         assert numbers == list(range(1, 10081))
+
+    @pytest.mark.skipif(not has_rdkit, reason="RDKit is not installed")
+    @pytest.mark.parametrize(
+        "smiles",
+        [
+            "CCO",
+            "c1ccccc1",
+            "CC(=O)[O-]",
+            "C[N+](C)(C)C",
+            "FC(Cl)(Br)I",
+            "CS(=O)(=O)O",
+            "OP(=O)(O)O",
+            "CC#N",
+        ],
+    )
+    def test_round_trip_box_of_molecules(self, smiles):
+        from rdkit import Chem
+
+        def fragment_smiles(compound):
+            mol = compound.to_rdkit()
+            Chem.SanitizeMol(mol)
+            fragments = Chem.GetMolFrags(mol, asMols=True)
+            return sorted(Chem.MolToSmiles(Chem.RemoveHs(f)) for f in fragments)
+
+        molecule = mb.load(smiles, smiles=True, backend="rdkit", seed=1)
+        box = mb.Compound()
+        for i in range(3):
+            copy = mb.clone(molecule)
+            copy.translate([1.0 * i, 0, 0])
+            box.add(copy)
+        box.box = mb.Box([3.0, 2.0, 2.0])
+        loaded = _rewrite(box)
+        assert (loaded.n_particles, loaded.n_bonds) == (box.n_particles, box.n_bonds)
+        assert [p.element for p in loaded.particles()] == [
+            p.element for p in box.particles()
+        ]
+        assert [p.formal_charge or 0 for p in loaded.particles()] == [
+            p.formal_charge or 0 for p in box.particles()
+        ]
+        assert np.allclose(loaded.xyz, box.xyz, atol=1e-4)
+        assert np.allclose(loaded.box.lengths, [3.0, 2.0, 2.0])
+        expected = Chem.MolToSmiles(Chem.MolFromSmiles(smiles))
+        assert fragment_smiles(loaded) == fragment_smiles(box) == [expected] * 3
+
+    def test_round_trip_protein(self):
+        protein = mb.load(get_fn("6m03.cif"), backend="internal")
+        loaded = _rewrite(protein)
+        assert [c.chain_id for c in loaded.children] == ["A", "A"]
+        assert _bond_orders(loaded) == _bond_orders(protein)
+        assert np.allclose(loaded.xyz, protein.xyz)
+
+    def test_round_trip_with_ports(self, ch2):
+        # bonds with no order are written as "?" and read back as single
+        for *_, data in ch2.bonds(return_bond_order=True):
+            data["bond_order"] = 1.0
+        loaded = _rewrite(ch2, include_ports=True)
+        ports = [p for p in loaded.particles() if p.name.startswith("VS")]
+        assert len(ports) == len(list(ch2.particles(include_ports=True))) - 3
+        assert all(p.element is None for p in ports)
+
+    def test_round_trip_bead_chain(self):
+        # _A must be quoted, since CIF values starting with _ are item names
+        chain = straight_line(spacing=0.1, N=120).to_compound()
+        loaded = _rewrite(chain, residues=["_A"])
+        assert {p.name for p in loaded.particles()} == {"_A"}
+        assert all(p.element is None for p in loaded.particles())
+        assert loaded.n_bonds == 119
+
+    def test_names_that_need_quotes(self):
+        names = ["_A", "O5'", "N A"]
+        residue = mb.Compound(
+            [
+                mb.Particle(name=name, element="C", pos=[0.2 * i, 0, 0])
+                for i, name in enumerate(names)
+            ],
+            name="data_X",
+        )
+        residue.residue_number = 1
+        loaded = _rewrite(_chain([residue], "A"))
+        assert loaded.children[0].name == "data_X"
+        assert [p.name for p in loaded.particles()] == names
+
+    def test_generated_chains(self, caplog):
+        protein = _chain([_monomer("ALA", 0.0), _monomer("GLY", 0.15)], "A")
+        waters = [_monomer("HOH", 0.3 * i, 1.0) for i in range(3)]
+        ions = [_monomer("NA", 0.3 * i, 2.0) for i in range(2)]
+        system = mb.Compound(
+            [protein, _polymer(5, 3.0), *waters[:2], _polymer(4, 4.0), waters[2]] + ions
+        )
+        loaded = _rewrite(system, residues=["ALA", "GLY", "EO", "HOH", "NA"])
+        # each polymer its own chain, then one chain per residue name
+        chains = [(c.chain_id, [r.name for r in c.children]) for c in loaded.children]
+        assert chains == [
+            ("A", ["ALA", "GLY"]),
+            ("B", ["EO"] * 5),
+            ("C", ["HOH"] * 3),
+            ("D", ["EO"] * 4),
+            ("E", ["NA"] * 2),
+        ]
+        assert "were given new chains ['B', 'C', 'D', 'E']" in caplog.text
+
+    def test_chains_with_the_same_id_stay_separate(self):
+        # label_asym_id must differ, or readers merge the two chains
+        system = mb.Compound(
+            [
+                _chain([_monomer("ALA", 0.0)], "A"),
+                _chain([_monomer("HOH", 0.5)], "A"),
+            ]
+        )
+        loaded = _rewrite(system, residues=["ALA", "HOH"])
+        assert [c.chain_id for c in loaded.children] == ["A", "A"]
+
+    def test_bonds_written_once(self):
+        # same bonds in every EO residue: _chem_comp_bond; the bonds between
+        # residues: _struct_conn
+        monomers = []
+        for i in range(3):
+            monomer = mb.Compound(name="EO")
+            carbon = mb.Particle(name="C", element="C", pos=[0.3 * i, 0, 0])
+            oxygen = mb.Particle(name="O", element="O", pos=[0.3 * i + 0.14, 0, 0])
+            monomer.add([carbon, oxygen])
+            monomer.add_bond((carbon, oxygen), bond_order=2.0)
+            monomers.append(monomer)
+        polymer = _chain(monomers, "A")
+        for a, b in zip(monomers, monomers[1:]):
+            polymer.add_bond((a[1], b[0]), bond_order=1.0)
+        write_mmcif(polymer, "bonds.cif", residues=["EO"])
+        with open("bonds.cif") as f:
+            text = f.read()
+        assert "EO C O doub" in text
+        assert text.count(" covale ") == 2
+        orders = [
+            data["bond_order"]
+            for *_, data in read_mmcif("bonds.cif").bonds(return_bond_order=True)
+        ]
+        assert sorted(orders) == [1.0, 1.0, 2.0, 2.0, 2.0]
+
+    def test_write_more_residues_and_chains_than_pdb_allows(self):
+        chain_ids = [a + b for a in string.ascii_uppercase for b in "ABC"][:70]
+        chains = []
+        for x, chain_id in enumerate(chain_ids):
+            residues = []
+            for y in range(144):
+                residue = _monomer("LIG", 0.5 * x, 0.5 * y)
+                residue.residue_number = x * 144 + y + 1
+                residues.append(residue)
+            chains.append(_chain(residues, chain_id))
+        loaded = _rewrite(mb.Compound(chains), name="big.cif")
+        assert [c.chain_id for c in loaded.children] == chain_ids
+        numbers = [r.residue_number for c in loaded.children for r in c.children]
+        assert numbers == list(range(1, 10081))
+
+    @pytest.mark.parametrize("extension", [".cif", ".mmcif", ".pdbx"])
+    def test_save_extensions(self, extension):
+        _rewrite(_chain([_monomer("LIG", 0.0)], "A"), name=f"lig{extension}")
+
+    @pytest.mark.skipif(not has_openmm, reason="OpenMM is not installed")
+    def test_openmm_reads_every_bond(self):
+        from openmm.app import PDBxFile
+
+        system = mb.Compound(
+            [_polymer(5, 0.0), _polymer(3, 1.0), _monomer("NA", 0, 2.0)]
+        )
+        system.save("system.cif", residues=["EO", "NA"])
+        topology = PDBxFile("system.cif").topology
+        assert topology.getNumAtoms() == system.n_particles
+        assert topology.getNumBonds() == system.n_bonds
