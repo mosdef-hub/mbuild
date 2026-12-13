@@ -2846,6 +2846,7 @@ class TestCompound(BaseTest):
         assert all(
             isinstance(child, mb.Port) or not child.children for child in chain.children
         )
+
     def test_clone_fields_do_not_alias(self, ethane):
         ethane.box = mb.Box([2.0, 3.0, 4.0])
         ethane[0]._tag = {"group": [1, 2]}
