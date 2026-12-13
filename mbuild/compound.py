@@ -2807,22 +2807,22 @@ class Compound(object):
         # Remember that we're cloning the new one of self.
         clone_of[self] = newone
 
-        newone.name = deepcopy(self.name)
-        newone._element = deepcopy(self.element)
-        newone._pos = deepcopy(self._pos)
-        newone.port_particle = deepcopy(self.port_particle)
-        newone._box = deepcopy(self._box)
-        newone._periodicity = deepcopy(self._periodicity)
-        newone._charge = deepcopy(self._charge)
+        newone.name = self.name
+        newone._element = self._element
+        newone._pos = _copy_if_mutable(self._pos)
+        newone.port_particle = self.port_particle
+        newone._box = None if self._box is None else self._box.copy()
+        newone._periodicity = self._periodicity
+        newone._charge = self._charge
         newone._formal_charge = self._formal_charge
         newone._residue_number = self._residue_number
         newone._insertion_code = self._insertion_code
         newone._chain_id = self._chain_id
-        newone._mass = deepcopy(self._mass)
-        newone._tag = deepcopy(self._tag)
+        newone._mass = self._mass
+        newone._tag = _copy_if_mutable(self._tag)
         newone._hoomd_data = {}
         if hasattr(self, "index"):
-            newone.index = deepcopy(self.index)
+            newone.index = _copy_if_mutable(self.index)
 
         if self.children is None:
             newone.children = None
@@ -2948,3 +2948,15 @@ def _validate_formal_charge(value):
     if isinstance(value, bool) or int(value) != value:
         raise ValueError(f"A formal charge must be a whole number. You passed {value}.")
     return int(value)
+
+
+_IMMUTABLE_SCALARS = (str, int, float, bool)
+
+
+def _copy_if_mutable(value):
+    """Return an independent copy of value, skipping deepcopy for immutable scalars."""
+    if value is None or isinstance(value, _IMMUTABLE_SCALARS):
+        return value
+    if isinstance(value, np.ndarray):
+        return value.copy()
+    return deepcopy(value)
