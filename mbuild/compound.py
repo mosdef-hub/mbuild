@@ -1103,7 +1103,8 @@ class Compound(object):
     def _collect_empty_ancestors(self, particles_to_remove):
         """Return removed particles and any ancestor containers left with no particles.
 
-        Counts remaining non-port children per parent so each parent is scanned once.
+        Counts remaining children that contain particles, per parent, so each
+        parent is scanned once.
         """
         from mbuild.port import Port
 
@@ -1124,8 +1125,12 @@ class Compound(object):
                 continue
             to_remove.add(child)
             if parent not in remaining_children:
+                # Only count children that hold particles; port-only
+                # containers don't keep a parent alive.
                 remaining_children[parent] = sum(
-                    1 for c in parent.children if not isinstance(c, Port)
+                    1
+                    for c in parent.children
+                    if not isinstance(c, Port) and next(c.particles(), None) is not None
                 )
             remaining_children[parent] -= 1
             if remaining_children[parent] == 0:
@@ -1164,8 +1169,7 @@ class Compound(object):
         """Remove label references for all parts in `removed_parts` in one pass per referrer."""
         visited, affected_referrers = self._detach_outbound_labels(removed_parts)
         for referrer in affected_referrers:
-            if referrer not in visited:
-                self._prune_referrer_labels(referrer, visited)
+            self._prune_referrer_labels(referrer, visited)
         for part in visited:
             part.parent = None
 

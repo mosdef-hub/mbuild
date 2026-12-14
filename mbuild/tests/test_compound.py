@@ -2847,6 +2847,27 @@ class TestCompound(BaseTest):
             isinstance(child, mb.Port) or not child.children for child in chain.children
         )
 
+    def test_remove_clears_labels_on_removed_compound(self, ethane):
+        system = mb.Compound(name="system")
+        a, b = mb.clone(ethane), mb.clone(ethane)
+        system.add([a, b])
+        b_particles = list(b.particles())
+        system.remove(b)
+        assert not b.labels
+        for particle in b_particles:
+            assert b not in particle.referrers
+
+    def test_remove_ignores_port_only_children(self, ethane):
+        system = mb.Compound(name="system")
+        a, b = mb.clone(ethane), mb.clone(ethane)
+        system.add([a, b])
+        holder = mb.Compound(name="holder")
+        holder.add(mb.Port(anchor=next(b.particles())))
+        b.add(holder)
+        system.remove(list(b.particles()))
+        assert b not in system.children
+        assert system.n_particles == a.n_particles
+
     def test_clone_fields_do_not_alias(self, ethane):
         ethane.box = mb.Box([2.0, 3.0, 4.0])
         ethane[0]._tag = {"group": [1, 2]}
