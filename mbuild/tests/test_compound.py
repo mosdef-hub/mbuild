@@ -2838,6 +2838,7 @@ class TestCompound(BaseTest):
         ]
         assert 2.0 in bond_orders
         assert 1.0 in bond_orders
+
     def test_get_child_indices_multiple_children(self, ethane):
         container = mb.Compound(name="pair")
         c1 = mb.clone(ethane)
