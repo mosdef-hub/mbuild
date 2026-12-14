@@ -102,7 +102,7 @@ def load(
     # Second check if we are loading SMILES strings
     # The SMILES string has { } indicating it is "tagged"
     elif smiles and "{" in filename_or_object and "}" in filename_or_object:
-        seed = kwargs.get("seed", 0)
+        seed = kwargs.pop("seed", 0)
         return load_tagged_smiles(
             smiles=filename_or_object,
             seed=seed,
@@ -2120,26 +2120,41 @@ def load_tagged_smiles(
 
     Parameters
     ----------
-    smiles_or_filename : str
-        SMILES string or file of SMILES string to load
+    smiles : str
+        SMILES string, with each tag in braces after the atom it marks,
+        e.g. ``"C{head}CC{tail}"``. A tag before the first atom marks the
+        first atom.
+    seed : int, default 0
+        Seed for the RDKit 3D embedding.
+    backend : str, default "rdkit"
+        Either "rdkit" or "pybel".
     compound : mb.Compound
         The host mbuild Compound
     tag_hydrogens : bool, default False
         If True, all hydrogens directly bonded to the tagged atom
         are tagged as well.
     infer_hierarchy : bool, optional, default=True
+    name : str, default "Compound"
+        Name given to the returned Compound.
 
     Returns
     -------
     compound : mb.Compound
+
+    Raises
+    ------
+    ValueError
+        If the backend is not supported, or if RDKit drops explicit
+        hydrogen atoms so the tags cannot be matched to particles.
     """
-    # Atom regex: bracketed atoms, aromatic, normal, two-letter halogens
+    # Outside brackets, SMILES only allows the organic subset, so "Cc" is two atoms.
     atom_pattern = re.compile(
         r"""
-        \[[^\]]+\] |   # bracketed items like [CH3], [O-]
-        Cl|Br|         # two-letter atoms
-        [A-Z][a-z]? |  # normal atoms
-        [cnops]        # aromatic atoms
+        \[[^\]]+\] |      # bracket atoms like [CH3], [O-], [Fe+2]
+        Cl | Br |         # two-letter organic subset atoms
+        [BCNOPSFI] |      # one-letter organic subset atoms
+        [bcnops] |        # aromatic atoms
+        \*                # wildcard atom
         """,
         re.VERBOSE,
     )
@@ -2182,6 +2197,18 @@ def load_tagged_smiles(
         compound = mb.Compound()
 
     if backend == "rdkit":
+        import_("rdkit")
+        from rdkit import Chem
+
+        n_atoms = last_atom_index + 1
+        rdmol = Chem.MolFromSmiles(clean_smiles)
+        # RDKit drops explicit [H] atoms when parsing, which shifts the tag indices.
+        if rdmol is not None and rdmol.GetNumAtoms() != n_atoms:
+            raise ValueError(
+                f"Tagged SMILES {smiles!r} has {n_atoms} atoms, but RDKit "
+                f"keeps {rdmol.GetNumAtoms()} of them, so the tags cannot be "
+                "placed. Remove explicit [H] atoms from the SMILES string."
+            )
         tagged_comp = load_rdkit_smiles(
             smiles_or_filename=clean_smiles,
             compound=compound,
@@ -2196,9 +2223,14 @@ def load_tagged_smiles(
             infer_hierarchy=infer_hierarchy,
             ignore_box_warn=True,
         )
-    # Apply tags
+    else:
+        raise ValueError(
+            f"Unsupported backend {backend!r} for tagged SMILES. "
+            "Use 'rdkit' or 'pybel'."
+        )
+    particles = list(tagged_comp.particles())
     for idx, tag_value in tags:
-        p = list(tagged_comp.particles())[idx]
+        p = particles[idx]
         p.particle_tag = tag_value
         if tag_hydrogens:
             for p2 in p.direct_bonds():
