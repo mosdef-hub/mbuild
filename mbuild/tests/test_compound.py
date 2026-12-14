@@ -2868,6 +2868,41 @@ class TestCompound(BaseTest):
             else:
                 assert p.particle_tag is None
 
+    @pytest.mark.parametrize(
+        "smiles, tagged_index",
+        [
+            ("Cc1ccccc1{tag}", 6),
+            ("Cn1cccc1{tag}", 5),
+            ("COc1ccccc1{tag}", 7),
+            ("CSc1ccccc1{tag}", 7),
+            ("ClCC{tag}", 2),
+            ("BrCCC{tag}", 3),
+            ("[NH4+].CC{tag}", 2),
+            ("CC(Cl)C{tag}", 3),
+        ],
+    )
+    def test_load_tagged_smiles_index(self, smiles, tagged_index):
+        tagged = mb.load(smiles, smiles=True)
+        tags = [i for i, p in enumerate(tagged.particles()) if p.particle_tag]
+        assert tags == [tagged_index]
+
+    def test_load_tagged_smiles_multiple_tags(self):
+        tagged = mb.load("C{a}c1ccc(O{b})cc1C{c}", smiles=True)
+        tags = {
+            p.particle_tag: i
+            for i, p in enumerate(tagged.particles())
+            if p.particle_tag
+        }
+        assert tags == {"a": 0, "b": 5, "c": 8}
+
+    def test_load_tagged_smiles_seed(self):
+        tagged = mb.load("C{a}C", smiles=True, seed=3)
+        assert next(tagged.particles()).particle_tag == "a"
+
+    def test_load_tagged_smiles_explicit_hydrogen(self):
+        with pytest.raises(ValueError, match="explicit"):
+            mb.load("[H]C{a}C", smiles=True)
+
     def test_tag_hydrogens(self):
         comp = mb.load("C{head}CC", smiles=True, tag_hydrogens=True)
         assert comp[0].particle_tag == "head"
