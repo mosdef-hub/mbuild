@@ -130,34 +130,28 @@ class HoomdSimulation(hoomd.simulation.Simulation):
         box_has_origin = self._resolve_compound_box()
         box_lengths = np.asarray(self.compound.box.lengths, dtype=float)
 
-        # State and forces are built together, so reuse them only when every
-        # build input still matches. A reused snapshot is in the frame it was
-        # built in, so its frame is reused too rather than re-derived. A
-        # box_update resizes the cached snapshot, so it is only reused while
-        # its box still matches the one asked for.
+        self.compound.xyz, self._centered, self._origin = _normalize_to_box_convention(
+            self.compound.xyz, box_lengths, has_origin=box_has_origin
+        )
+        self._frame_offset = self._frame_offset_for(box_lengths)
+        self._get_integrate_group()
+
+        # The cached snapshot supplies topology and forces only; its particle
+        # positions are always overwritten from the compound's current xyz.
+        self._topology_key = _topology_key(self.compound)
         last_snapshot, last_forces, last_params = compound._get_sim_data()
         reuse = (
             last_snapshot is not None
             and _same_build(self._build_params(), last_params)
-            and "frame" in last_params
             and "orig_force_params" in last_params
             and np.allclose(last_snapshot.configuration.box[:3], box_lengths)
         )
-        if reuse:
-            self._centered, self._origin = last_params["frame"]
-        else:
-            self.compound.xyz, self._centered, self._origin = (
-                _normalize_to_box_convention(
-                    self.compound.xyz, box_lengths, has_origin=box_has_origin
-                )
-            )
-        self._frame_offset = self._frame_offset_for(box_lengths)
-        self._get_integrate_group()
 
         # Cached forces may still carry a previous run's scaling, so their
         # unscaled params are recorded once, when built, and cached with them.
         if reuse:
             snapshot = last_snapshot
+            _set_snapshot_positions(snapshot, self.compound.xyz - self._frame_offset)
             self.forces = last_forces
             self._orig_force_params = last_params["orig_force_params"]
         else:
@@ -168,7 +162,6 @@ class HoomdSimulation(hoomd.simulation.Simulation):
                 forces=self.forces,
                 build_params={
                     **self._build_params(),
-                    "frame": (self._centered, self._origin),
                     "orig_force_params": self._orig_force_params,
                 },
             )
@@ -494,6 +487,7 @@ class HoomdSimulation(hoomd.simulation.Simulation):
             else _DEFAULT_FF,
             "box": tuple(float(i) for i in lengths) if lengths is not None else None,
             "r_cut": self.r_cut,
+            "topology": self._topology_key,
         }
 
     def _resolve_compound_box(self):
@@ -586,10 +580,9 @@ class HoomdSimulation(hoomd.simulation.Simulation):
 
         # gmso is told not to shift, so apply the translation into HOOMD's
         # frame here, where the offset is known rather than inferred.
-        snap.particles.position = (
-            np.asarray(snap.particles.position) - self._frame_offset
-        ).astype(np.float32)
-        _wrap_into_box(snap)
+        _set_snapshot_positions(
+            snap, np.asarray(snap.particles.position) - self._frame_offset
+        )
         return snap, forces
 
     def _snapshot_force_params(self):
@@ -1258,23 +1251,45 @@ def _same_build(new, cached):
         new["forcefield"] is cached["forcefield"]
         and new["box"] == cached["box"]
         and new["r_cut"] == cached["r_cut"]
+        and new["topology"] == cached.get("topology")
     )
 
 
-def _wrap_into_box(snap):
-    """Wrap snapshot positions into the half-open box [-L/2, L/2).
+def _topology_key(compound):
+    """Hash of the particles and bonds that a snapshot and its forces are built from."""
+    index = {particle: i for i, particle in enumerate(compound.particles())}
+    particles = tuple(
+        (p.name, p.element.symbol if p.element else None, p.charge) for p in index
+    )
+    bonds = tuple(
+        sorted(
+            (*sorted((index[a], index[b])), str(data.get("bond_order")))
+            for a, b, data in compound.bonds(return_bond_order=True)
+        )
+    )
+    return hash((particles, bonds))
+
+
+def _set_snapshot_positions(snap, positions):
+    """Write positions into a snapshot, wrapped into the half-open box [-L/2, L/2).
 
     HOOMD rejects a particle on or past a face, e.g. one nudged there by _kick
-    against a tight box. Uses floor (not round) so +L/2 maps to -L/2. No-op for
-    padded boxes.
+    against a tight box. Uses floor (not round) so +L/2 maps to -L/2. Image
+    flags are reset since the positions no longer follow the previous run.
     """
     L = np.asarray(snap.configuration.box[:3], dtype=float)
-    pos = np.asarray(snap.particles.position, dtype=float)
+    pos = np.array(positions, dtype=float)
     periodic = L > 0
     pos[:, periodic] -= L[periodic] * np.floor(
         (pos[:, periodic] + L[periodic] / 2.0) / L[periodic]
     )
-    snap.particles.position = pos.astype(np.float32)
+    pos = pos.astype(np.float32)
+    if isinstance(snap.particles.position, np.ndarray):
+        snap.particles.position[:] = pos
+    else:
+        snap.particles.position = pos
+    if isinstance(snap.particles.image, np.ndarray):
+        snap.particles.image[:] = 0
 
 
 def _kT_variant(kT, t_start, n_steps):
