@@ -456,23 +456,26 @@ class Path:
 
         return backmap(self, fragments, **kwargs)
 
-    def to_mol2(self):
-        """Convert a path to a .mol2 file."""
+    def to_mol2(self, filename=None):
+        """Write the path as MOL2, without converting it to a Compound.
+
+        Parameters
+        ----------
+        filename : str, optional
+            File to write the MOL2 block to.
+
+        Returns
+        -------
+        str
+            The MOL2 block.
+        """
         from mbuild.path.formats import to_mol2 as _to_mol2
 
-        return _to_mol2(self)
-
-    def to_mol(self):
-        """Convert mBuild Path to SDF/MOL format."""
-        from mbuild.path.formats import to_mol as _to_mol
-
-        return _to_mol(self)
-
-    def to_mol3000(self):
-        """Convert mBuild Path to SDF/MOL V3000 format."""
-        from mbuild.path.formats import to_mol3000 as _to_mol3000
-
-        return _to_mol3000(self)
+        mol2 = _to_mol2(self)
+        if filename is not None:
+            with open(filename, "w") as f:
+                f.write(mol2 + "\n")
+        return mol2
 
     def visualize(self, radius, hide_periodic_bonds=False):
         """Visualize a path with py3Dmol.

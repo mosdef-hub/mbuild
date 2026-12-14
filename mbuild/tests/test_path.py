@@ -33,7 +33,7 @@ from mbuild.path.termination import (
 )
 from mbuild.tests.base_test import BaseTest
 from mbuild.utils.geometry import bounding_box
-from mbuild.utils.io import has_rdkit, has_sympy, import_
+from mbuild.utils.io import has_sympy
 
 
 class TestPaths(BaseTest):
@@ -72,22 +72,13 @@ class TestPaths(BaseTest):
         atoms = lines[lines.index("@<TRIPOS>ATOM") + 1 : lines.index("@<TRIPOS>BOND")]
         assert [line.split()[1] for line in atoms if line] == ["_B", "_B", "_B"]
 
-    @pytest.mark.skipif(not has_rdkit, reason="RDKit is not installed")
-    def test_to_mol_is_valid_v2000(self):
-        Chem = import_("rdkit.Chem")
-        path = straight_line(spacing=0.15, N=12, bead_name="_C")
-        block = path.to_mol()
-        assert block.splitlines()[3].endswith("V2000")
-        mol = Chem.MolFromMolBlock(block, sanitize=False, removeHs=False)
-        assert mol.GetNumAtoms() == 12
-        assert mol.GetNumBonds() == 11
-        conformer = mol.GetConformer()
-        assert np.allclose(conformer.GetPositions(), path.coordinates, atol=1e-4)
-
-    def test_to_mol_too_large(self):
-        path = straight_line(spacing=0.15, N=1000)
-        with pytest.raises(ValueError, match="to_mol3000"):
-            path.to_mol()
+    def test_to_mol2_writes_file(self):
+        path = straight_line(spacing=0.15, N=4, bead_name="_C")
+        mol2 = path.to_mol2(filename="path.mol2")
+        with open("path.mol2") as f:
+            assert f.read() == mol2 + "\n"
+        lines = mol2.splitlines()
+        assert lines[2].split()[:2] == ["4", "3"]
 
     def test_straight_line(self):
         path = Path()  # works with empty path

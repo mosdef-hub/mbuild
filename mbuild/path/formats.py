@@ -53,46 +53,6 @@ def to_mol2(path):
     return "\n".join(mol2_lines)
 
 
-def to_mol(path):
-    """Convert an mBuild Path to an SDF/MOL V2000 block.
-
-    Parameters
-    ----------
-    path : mbuild.path.Path
-        The path to convert. Each bead is written as an atom whose symbol is
-        the bead name without leading underscores, cut to three characters.
-
-    Returns
-    -------
-    str
-        The V2000 molfile block, terminated by the SDF record separator.
-
-    Raises
-    ------
-    ValueError
-        If the path has more than 999 beads or bonds, the V2000 limit. Use
-        ``to_mol3000`` for larger paths.
-    """
-    n_atoms = len(path.coordinates)
-    n_bonds = path.bond_graph.number_of_edges()
-    if n_atoms > 999 or n_bonds > 999:
-        raise ValueError(
-            f"V2000 molfiles hold at most 999 atoms and bonds; this path has "
-            f"{n_atoms} beads and {n_bonds} bonds. Use to_mol3000 instead."
-        )
-    lines = ["PATH GRAPH", "     mBuild         3D", ""]
-    lines.append(f"{n_atoms:3d}{n_bonds:3d}  0  0  0  0  0  0  0  0999 V2000")
-    for (x, y, z), bead_name in zip(path.coordinates, path.beads):
-        symbol = bead_name.lstrip("_")[:3]
-        lines.append(
-            f"{x:10.4f}{y:10.4f}{z:10.4f} {symbol:<3s} 0  0  0  0  0  0  0  0  0  0  0  0"
-        )
-    for u, v in path.bond_graph.edges():
-        lines.append(f"{u + 1:3d}{v + 1:3d}  1  0  0  0  0")
-    lines.extend(["M  END", "$$$$"])
-    return "\n".join(lines) + "\n"
-
-
 def to_mol3000(path, G=None):
     """
     Convert mBuild Path to SDF/MOL V3000 format
