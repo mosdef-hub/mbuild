@@ -24,7 +24,7 @@ dependencies:
   - gsd>=2.9
   - freud>=3.2
   - parmed>=3.4.3
-  - packmol>=20.15
+  - packmol>=100.4.0
   - pytest-cov
   - pycifrw
   - rdkit>=2021
@@ -43,6 +43,6 @@ dependencies:
   - py3Dmol
   - hoomd>=4.0
   - pip:
-      - git+https://github.com/mosdef-hub/gmso.git@main
+      - git+https://github.com/mosdef-hub/gmso.git@develop
       - git+https://github.com/mosdef-hub/foyer.git@main
       - git+https://github.com/mosdef-hub/forcefield-utilities.git@main

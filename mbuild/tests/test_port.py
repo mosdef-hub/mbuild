@@ -61,22 +61,28 @@ class TestPattern(BaseTest):
         assert "This port is not anchored to another particle." in caplog.text
         assert separation is None
 
-    def test_update_separation(self, ethane, hexane, caplog):
+    def test_update_separation(self, ethane, propyl, caplog):
         port = mb.Port(anchor=ethane, separation=0.7)
         port.update_separation(separation=0.9)
         assert np.allclose(0.9, port.separation, atol=1e-15)
 
-        port_used = hexane.labels["propyl2"].labels["down"]
+        p1 = mb.clone(propyl)
+        p2 = mb.clone(propyl)
+        port_used = p2["down"]
+        mb.force_overlap(p1, p1["down"], port_used)
         with caplog.at_level(logging.WARNING, logger="mbuild"):
             port_used.update_separation(0.10)
         assert " This port is already being used and changing" in caplog.text
 
-    def test_update_orientaiton(self, ch2, hexane, caplog):
+    def test_update_orientaiton(self, ch2, propyl, caplog):
         port = ch2["up"]
         port.update_orientation(orientation=(1, 0, 0))
         assert np.allclose([-1, 0, 0], port.direction, atol=1e-15)
 
-        port_used = hexane.labels["propyl2"].labels["down"]
+        p1 = mb.clone(propyl)
+        p2 = mb.clone(propyl)
+        port_used = p2["down"]
+        mb.force_overlap(p1, p1["down"], port_used)
         with caplog.at_level(logging.WARNING, logger="mbuild"):
             port_used.update_orientation([0, 1, 0])
         assert " This port is already being used and changing" in caplog.text

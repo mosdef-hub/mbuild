@@ -3,6 +3,7 @@ import pytest
 
 import mbuild as mb
 from mbuild.exceptions import PathConvergenceError
+from mbuild.path.angles import AnglesSampler
 from mbuild.path.build import (
     Path,
     cyclic,
@@ -25,7 +26,6 @@ from mbuild.path.path_utils import (
     target_density,
     target_sq_distances,
 )
-from mbuild.path.points import AnglesSampler
 from mbuild.path.termination import (
     NumAttempts,
     NumSites,
@@ -33,6 +33,7 @@ from mbuild.path.termination import (
 )
 from mbuild.tests.base_test import BaseTest
 from mbuild.utils.geometry import bounding_box
+from mbuild.utils.io import has_sympy
 
 
 class TestPaths(BaseTest):
@@ -329,7 +330,10 @@ class TestRandomWalk(BaseTest):
     def test_include_compound(self):
         L = 3
         box = mb.fill_box(
-            compound=mb.load("C", smiles=True), n_compounds=20, box=[L, L, L]
+            compound=mb.load("C", smiles=True),
+            n_compounds=20,
+            box=[L, L, L],
+            overlap=0.25,
         )
         box.translate_to((0, 0, 0))
         vol_constraint = CuboidConstraint(Lx=L, center=(0, 0, 0))
@@ -468,6 +472,94 @@ class TestRandomWalk(BaseTest):
         v2 -= np.round(v2 / L) * L
         cos = np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2))
         assert np.isclose(np.arccos(cos), theta, atol=1e-3)
+
+    @staticmethod
+    def _angle(a, b, c, L=None):
+        """Angle a-b-c in radians, minimum image when L is given."""
+        v1, v2 = a - b, c - b
+        if L is not None:
+            v1 -= np.round(v1 / L) * L
+            v2 -= np.round(v2 / L) * L
+        cos = np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2))
+        return np.arccos(np.clip(cos, -1, 1))
+
+    @pytest.mark.parametrize("theta", [1.7, 2.0, 2.6])
+    @pytest.mark.parametrize("site, neighbor", [(0, 1), (4, 3)])
+    def test_link_linear_join_angle_from_chain_end(self, site, neighbor, theta):
+        """A walk linked to a chain end draws the angle at the join from rw_angles."""
+        path = straight_line(spacing=0.25, N=5)
+        hard_sphere_random_walk(
+            path=path,
+            termination=Termination([NumSites(3), NumAttempts(1e4)]),
+            bond_length=0.25,
+            radius=0.1,
+            rw_angles=AnglesSampler("choice", dict(a=[theta])),
+            initial_point=site,
+            connectivity="link-linear",
+            seed=3,
+        )
+        xyz = path.coordinates
+        assert np.isclose(
+            self._angle(xyz[neighbor], xyz[site], xyz[5]), theta, atol=1e-3
+        )
+        assert np.isclose(self._angle(xyz[site], xyz[5], xyz[6]), theta, atol=1e-3)
+
+    @pytest.mark.parametrize("seed", [0, 3, 5, 7])
+    def test_link_linear_join_angle_across_periodic_face(self, seed):
+        """The join angle uses the minimum image of a chain-end bond that crosses a face."""
+        L = 4.0
+        theta = 2.0
+        box = CuboidConstraint(Lx=L, Ly=L, Lz=L, pbc=(True, True, True))
+        path = Path(
+            coordinates=np.array([[L / 2 - 0.1, 0.0, 0.0], [-L / 2 + 0.15, 0.0, 0.0]])
+        )
+        path.add_edge(0, 1, pbc=box.pbc, box_lengths=box.box_lengths)
+        hard_sphere_random_walk(
+            path=path,
+            termination=Termination([NumSites(3), NumAttempts(1e4)]),
+            bond_length=0.25,
+            radius=0.1,
+            rw_angles=AnglesSampler("choice", dict(a=[theta])),
+            initial_point=1,
+            connectivity="link-linear",
+            volume_constraint=box,
+            seed=seed,
+        )
+        xyz = path.coordinates
+        assert np.isclose(self._angle(xyz[0], xyz[1], xyz[2], L), theta, atol=1e-3)
+
+    def test_link_linear_join_angle_distribution(self):
+        """Join angles across many linked chunks follow the sampler, not a sphere."""
+        L = 30.0
+        box = CuboidConstraint(Lx=L, Ly=L, Lz=L, pbc=(True, True, True))
+        path = Path()
+        hard_sphere_random_walk(
+            path=path,
+            bond_length=1.0,
+            radius=0.0,
+            termination=5,
+            volume_constraint=box,
+            seed=1,
+        )
+        joins = []
+        for i in range(400):
+            end = len(path) - 1
+            hard_sphere_random_walk(
+                path=path,
+                bond_length=1.0,
+                radius=0.0,
+                termination=5,
+                initial_point=end,
+                connectivity="link-linear",
+                volume_constraint=box,
+                seed=2 + i,
+            )
+            joins.append((end - 1, end, end + 1))
+        theta = np.array([self._angle(*path.coordinates[list(j)], L) for j in joins])
+        # default rw_angles is uniform on (pi/2, pi); a uniform direction puts
+        # half of all angles below pi/2
+        assert theta.min() >= np.pi / 2 - 1e-3
+        assert np.isclose(theta.mean(), 3 * np.pi / 4, atol=0.08)
 
     @pytest.mark.parametrize("connectivity", ["linear", "link-linear"])
     def test_bond_attributes_across_periodic_face(self, connectivity):
@@ -1183,7 +1275,7 @@ class TestPathUtils(BaseTest):
     def test_angles_sampler(self, distribution, kwargs, reference):
         import scipy.stats
 
-        from mbuild.path.points import AnglesSampler
+        from mbuild.path.angles import AnglesSampler
 
         sampler = AnglesSampler(distribution, kwargs, rng=np.random.default_rng(0))
         points = sampler.sample(1000)
@@ -1193,6 +1285,84 @@ class TestPathUtils(BaseTest):
             _, p_value = scipy.stats.normaltest(points)
 
         assert p_value > 0.05
+
+    @pytest.mark.skipif(not has_sympy, reason="sympy is not installed")
+    def test_harmonic_angle_matches_boltzmann(self):
+        import scipy.stats
+
+        from mbuild.path.angles import HarmonicAngle
+
+        theta_eq, k, kT = 2.0, 20.0, 1.5
+        sampler = HarmonicAngle(theta_eq, k, kT=kT, rng=np.random.default_rng(0))
+        samples = sampler.sample(5000)
+        assert samples.min() >= 0 and samples.max() <= np.pi
+
+        grid = np.linspace(0, np.pi, 20001)
+        pdf = np.sin(grid) * np.exp(-0.5 * k * (grid - theta_eq) ** 2 / kT)
+        cdf = np.cumsum(pdf) / pdf.sum()
+        _, p_value = scipy.stats.kstest(samples, lambda x: np.interp(x, grid, cdf))
+        assert p_value > 0.05
+
+    @pytest.mark.skipif(not has_sympy, reason="sympy is not installed")
+    def test_boltzmann_angle_custom_expression(self):
+        from mbuild.path.angles import BoltzmannAngle, HarmonicAngle
+
+        harmonic = HarmonicAngle(2.0, 20.0)
+        custom = BoltzmannAngle(
+            "0.5 * gamma * (theta - beta)**2", {"gamma": 20.0, "beta": 2.0}
+        )
+        assert np.allclose(harmonic.kwargs["p"], custom.kwargs["p"])
+
+        flat = BoltzmannAngle("0")
+        sin = np.sin(flat.kwargs["a"])
+        assert np.allclose(flat.kwargs["p"], sin / sin.sum())
+
+    @pytest.mark.skipif(not has_sympy, reason="sympy is not installed")
+    def test_boltzmann_angle_missing_parameter(self):
+        from mbuild.path.angles import BoltzmannAngle
+
+        with pytest.raises(ValueError, match="theta_eq"):
+            BoltzmannAngle("0.5 * k * (theta - theta_eq)**2", {"k": 10.0})
+
+    @pytest.mark.skipif(not has_sympy, reason="sympy is not installed")
+    @pytest.mark.parametrize(
+        "sampler, energy",
+        [
+            ("cosine", lambda t: 5.0 * (1 + np.cos(t))),
+            ("cosine_squared", lambda t: 0.5 * 30.0 * (np.cos(t) - np.cos(2.0)) ** 2),
+        ],
+    )
+    def test_cosine_angles_match_boltzmann(self, sampler, energy):
+        from mbuild.path.angles import CosineAngle, CosineSquaredAngle
+
+        if sampler == "cosine":
+            angles = CosineAngle(5.0)
+        else:
+            angles = CosineSquaredAngle(2.0, 30.0)
+        theta = angles.kwargs["a"]
+        p = np.sin(theta) * np.exp(-energy(theta))
+        assert np.allclose(angles.kwargs["p"], p / p.sum())
+
+    @pytest.mark.skipif(not has_sympy, reason="sympy is not installed")
+    def test_random_walk_with_harmonic_angle(self):
+        from mbuild.path.angles import HarmonicAngle
+
+        theta_eq = np.deg2rad(150)
+        path = Path()
+        hard_sphere_random_walk(
+            path=path,
+            termination=Termination([NumSites(200), NumAttempts(1e5)]),
+            bond_length=0.25,
+            radius=0.22,
+            rw_angles=HarmonicAngle(theta_eq, 50.0),
+            seed=14,
+        )
+        coords = path.coordinates
+        assert len(coords) == 200
+        v1 = coords[:-2] - coords[1:-1]
+        v2 = coords[2:] - coords[1:-1]
+        cos = np.sum(v1 * v2, axis=1) / np.linalg.norm(v1, axis=1) ** 2
+        assert np.isclose(np.mean(np.arccos(np.clip(cos, -1, 1))), theta_eq, atol=0.1)
 
     @pytest.mark.parametrize("axis", [0, 1, 2])
     def test_check_path_pbc_overlap_across_face(self, axis):

@@ -1,15 +1,17 @@
 """mBuild packing module: a wrapper for PACKMOL.
 
-http://leandro.iqm.unicamp.br/m3g/packmol/home.shtml
+https://m3g.github.io/Packmol.jl/stable/
 """
 
 import logging
 import os
+import re
 import shutil
 import sys
 import tempfile
+from functools import cache
 from itertools import zip_longest
-from subprocess import PIPE, Popen
+from subprocess import DEVNULL, PIPE, Popen
 
 import numpy as np
 
@@ -23,14 +25,16 @@ __all__ = ["fill_box", "fill_region", "fill_sphere", "solvate"]
 logger = logging.getLogger(__name__)
 
 PACKMOL = shutil.which("packmol")
+# The version of PACKMOL required (`fix_orientation` and `free_rotations`;
+# PACKMOL.jl, >= 100)
+PACKMOL_MIN_VERSION = (100, 4, 0)
 PACKMOL_HEADER = """
 tolerance {0:.16f}
 filetype xyz
 output {1}
 seed {2}
-sidemax {3}
+{3}
 {4}
-{5}
 """
 
 PACKMOL_SOLUTE = """
@@ -58,9 +62,7 @@ end structure
 """
 
 PACKMOL_CONSTRAIN = """
-constrain_rotation x 0. 0.
-constrain_rotation y 0. 0.
-constrain_rotation z 0. 0.
+fix_orientation
 """
 
 
@@ -81,16 +83,15 @@ def check_packmol_args(custom_args):
         "short_tol_scale",  # float
         "tolerance",
         "seed",
-        "sidemax",
     ]
-    default_args = ["tolerance", "seed", "sidemax"]
+    default_args = ["tolerance", "seed"]
     for key in custom_args:
         if key not in allowed_args:
             raise ValueError(
                 f"PACKMOL argument {key} is not usable in `packmol_args`. "
                 f"Availble arguments that can be set are {allowed_args}."
                 "Only file-level arguments can be set with `packmol_args`."
-                "See https://m3g.github.io/packmol/userguide.shtml#run"
+                "See https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/"
             )
         if key in default_args:
             logger.info(
@@ -109,11 +110,11 @@ def fill_box(
     density=None,
     overlap=0.2,
     seed=12345,
-    sidemax=100.0,
     edge=0.2,
     compound_ratio=None,
     aspect_ratio=None,
     fix_orientation=False,
+    free_rotations=None,
     temp_file=None,
     packmol_file=None,
     update_port_locations=False,
@@ -161,10 +162,6 @@ def fill_box(
         Minimum separation between atoms of different molecules.
     seed : int, default=12345
         Random seed to be passed to PACKMOL.
-    sidemax : float, optional, default=100.0
-        Needed to build an initial approximation of the molecule distribution in
-        PACKMOL. All system coordinates must fit with in +/- sidemax, so
-        increase sidemax accordingly to your final box size.
     edge : float, units nm, default=0.2
         Buffer at the edge of the box to not place molecules. This is necessary
         in some systems because PACKMOL does not account for periodic boundary
@@ -179,6 +176,20 @@ def fill_box(
     fix_orientation : bool or list of bools
         Specify that compounds should not be rotated when filling the box,
         default=False.
+    free_rotations : None, str, tuple of str, or list, default=None
+        Which rotations of the compounds are free during the packing:
+
+        * ``None`` (the default): all rotations are free, as when this
+          parameter is not given (unless `fix_orientation` is True).
+        * One or more axes, as ``"z"``, ``"xz"`` or ``("x", "z")``: the
+          compounds keep the orientation they have, except for rotations about
+          these axes, which are free. For example, with ``"z"``, flat compounds
+          lying in the xy plane stay parallel to it, turning only within it.
+        * A list with one of the values above per compound, e.g.
+          ``["z", None]``.
+
+        Cannot be combined with ``fix_orientation=True`` for the same compound.
+        Requires PACKMOL >= 100.4.0.
     temp_file : str, default=None
         File name to write PACKMOL raw output to.
     packmol_file : str, default=None,
@@ -196,7 +207,7 @@ def fill_box(
         for seed and tolerance are specified by the function parameters
         seed and overlap.
         Other command options can be found in the PACKMOL userguide:
-        http://www.ime.unicamp.br/~martinez/packmol/userguide.shtml
+        https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/
     decimals : int, default 3
         The number of decimals to write atomic coordinates to in xyz file
         when processing molecules packed by packmol. Higher precision, such as
@@ -225,10 +236,10 @@ def fill_box(
     The following PACKMOL arguments should be specified
     by the mbuild.packing method's parameters:
 
-    "tolerance", "seed", "sidemax"
+    "tolerance", "seed"
 
     See the PACKMOL documentation for detailed explanations of these arguments:
-        http://www.ime.unicamp.br/~martinez/packmol/userguide.shtml
+        https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/
 
     Returns
     -------
@@ -264,6 +275,7 @@ def fill_box(
         raise ValueError(
             "`compound`, `n_compounds`, and `fix_orientation` must be of equal length."
         )
+    orientation = _orientation_lines(fix_orientation, free_rotations, len(compound))
 
     if density is not None:
         total_mass = _validate_mass(compound, n_compounds)
@@ -352,9 +364,11 @@ def fill_box(
             pbc_arg = ""
             periodicity = (False, False, False)
         input_text = PACKMOL_HEADER.format(
-            overlap, filled_xyz.name, seed, sidemax * 10, packmol_commands, pbc_arg
+            overlap, filled_xyz.name, seed, packmol_commands, pbc_arg
         )
-        for comp, m_compounds, rotate in zip(compound, n_compounds, fix_orientation):
+        for comp, m_compounds, orientation_line in zip(
+            compound, n_compounds, orientation
+        ):
             m_compounds = int(m_compounds)
 
             compound_xyz = _new_xyz_file()
@@ -365,7 +379,7 @@ def fill_box(
                 compound_xyz.name,
                 m_compounds,
                 fill_arg,
-                PACKMOL_CONSTRAIN if rotate else "",
+                orientation_line,
             )
         _run_packmol(input_text, filled_xyz, temp_file, packmol_file)
         # Create the topology and update the coordinates.
@@ -393,9 +407,9 @@ def fill_region(
     overlap=0.2,
     bounds=None,
     seed=12345,
-    sidemax=100.0,
     edge=0.2,
     fix_orientation=False,
+    free_rotations=None,
     temp_file=None,
     packmol_file=None,
     update_port_locations=False,
@@ -415,10 +429,6 @@ def fill_region(
         Minimum separation between atoms of different molecules.
     seed : int, default=12345
         Random seed to be passed to PACKMOL.
-    sidemax : float, optional, default=100.0
-        Needed to build an initial approximation of the molecule distribution in
-        PACKMOL. All system coordinates must fit with in +/- sidemax, so
-        increase sidemax accordingly to your final box size.
     edge : float, units nm, default=0.2
         Buffer at the edge of the region to not place molecules. This is
         necessary in some systems because PACKMOL does not account for periodic
@@ -426,6 +436,20 @@ def fill_region(
     fix_orientation : bool or list of bools
         Specify that compounds should not be rotated when filling the box,
         default=False.
+    free_rotations : None, str, tuple of str, or list, default=None
+        Which rotations of the compounds are free during the packing:
+
+        * ``None`` (the default): all rotations are free, as when this
+          parameter is not given (unless `fix_orientation` is True).
+        * One or more axes, as ``"z"``, ``"xz"`` or ``("x", "z")``: the
+          compounds keep the orientation they have, except for rotations about
+          these axes, which are free. For example, with ``"z"``, flat compounds
+          lying in the xy plane stay parallel to it, turning only within it.
+        * A list with one of the values above per compound, e.g.
+          ``["z", None]``.
+
+        Cannot be combined with ``fix_orientation=True`` for the same compound.
+        Requires PACKMOL >= 100.4.0.
     bounds : list-like of list-likes of floats [[min_x, min_y, min_z, max_x, max_y, max_z], ...], units nm, default=None
         Bounding(s) within box to pack compound(s). To pack within a bounding
         area that is not the full extent of the region, bounds are required.
@@ -450,7 +474,7 @@ def fill_region(
         for seed and tolerance are specified by the function parameters
         seed and overlap.
         Other command options can be found in the PACKMOL userguide:
-        http://www.ime.unicamp.br/~martinez/packmol/userguide.shtml
+        https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/
 
     Notes
     -----
@@ -474,10 +498,10 @@ def fill_region(
     The following PACKMOL arguments should be specified
     by the mbuild.packing method's parameters:
 
-    "tolerance", "seed", "sidemax"
+    "tolerance", "seed"
 
     See the PACKMOL documentation for detailed explanations of these arguments:
-        http://www.ime.unicamp.br/~martinez/packmol/userguide.shtml
+        https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/
 
     Returns
     -------
@@ -507,6 +531,7 @@ def fill_region(
         raise ValueError(
             "`compound`, `n_compounds`, and `fix_orientation` must be of equal length."
         )
+    orientation = _orientation_lines(fix_orientation, free_rotations, len(compound))
     if bounds is not None:
         if not isinstance(bounds, (list)):
             raise TypeError(
@@ -569,10 +594,10 @@ def fill_region(
     compound_xyz_list = []
     try:
         input_text = PACKMOL_HEADER.format(
-            overlap, filled_xyz.name, seed, sidemax * 10, packmol_commands, ""
+            overlap, filled_xyz.name, seed, packmol_commands, ""
         )
-        for comp, m_compounds, rotate, items_n in zip(
-            compound, n_compounds, fix_orientation, container
+        for comp, m_compounds, orientation_line, items_n in zip(
+            compound, n_compounds, orientation, container
         ):
             m_compounds = int(m_compounds)
 
@@ -596,7 +621,7 @@ def fill_region(
                 compound_xyz.name,
                 m_compounds,
                 fill_arg,
-                PACKMOL_CONSTRAIN if rotate else "",
+                orientation_line,
             )
 
         _run_packmol(input_text, filled_xyz, temp_file, packmol_file)
@@ -623,10 +648,10 @@ def fill_sphere(
     density=None,
     overlap=0.2,
     seed=12345,
-    sidemax=100.0,
     edge=0.2,
     compound_ratio=None,
     fix_orientation=False,
+    free_rotations=None,
     temp_file=None,
     packmol_file=None,
     update_port_locations=False,
@@ -656,10 +681,6 @@ def fill_sphere(
         Minimum separation between atoms of different molecules.
     seed : int, default=12345
         Random seed to be passed to PACKMOL.
-    sidemax : float, optional, default=100.0
-        Needed to build an initial approximation of the molecule distribution in
-        PACKMOL. All system coordinates must fit with in +/- sidemax, so
-        increase sidemax accordingly to your final sphere size
     edge : float, units nm, default=0.2
         Buffer at the edge of the sphere to not place molecules. This is
         necessary in some systems because PACKMOL does not account for periodic
@@ -671,6 +692,20 @@ def fill_sphere(
     fix_orientation : bool or list of bools
         Specify that compounds should not be rotated when filling the sphere,
         default=False.
+    free_rotations : None, str, tuple of str, or list, default=None
+        Which rotations of the compounds are free during the packing:
+
+        * ``None`` (the default): all rotations are free, as when this
+          parameter is not given (unless `fix_orientation` is True).
+        * One or more axes, as ``"z"``, ``"xz"`` or ``("x", "z")``: the
+          compounds keep the orientation they have, except for rotations about
+          these axes, which are free. For example, with ``"z"``, flat compounds
+          lying in the xy plane stay parallel to it, turning only within it.
+        * A list with one of the values above per compound, e.g.
+          ``["z", None]``.
+
+        Cannot be combined with ``fix_orientation=True`` for the same compound.
+        Requires PACKMOL >= 100.4.0.
     temp_file : str, default=None
         File name to write PACKMOL raw output to.
     packmol_file : str, default=None,
@@ -688,7 +723,7 @@ def fill_sphere(
         for seed and tolerance are specified by the function parameters
         seed and overlap.
         Other command options can be found in the PACKMOL userguide:
-        http://www.ime.unicamp.br/~martinez/packmol/userguide.shtml
+        https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/
 
     Notes
     -----
@@ -712,10 +747,10 @@ def fill_sphere(
     The following PACKMOL arguments should be specified
     by the mbuild.packing method's parameters:
 
-    "tolerance", "seed", "sidemax"
+    "tolerance", "seed"
 
     See the PACKMOL documentation for detailed explanations of these arguments:
-        http://www.ime.unicamp.br/~martinez/packmol/userguide.shtml
+        https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/
 
     Returns
     -------
@@ -754,6 +789,7 @@ def fill_sphere(
         raise ValueError(
             "`compound`, `n_compounds`, and `fix_orientation` must be of equal length."
         )
+    orientation = _orientation_lines(fix_orientation, free_rotations, len(compound))
 
     for coord in sphere[:3]:
         if coord < sphere[3]:
@@ -811,9 +847,11 @@ def fill_sphere(
     compound_xyz_list = []
     try:
         input_text = PACKMOL_HEADER.format(
-            overlap, filled_xyz.name, seed, sidemax * 10, packmol_commands, ""
+            overlap, filled_xyz.name, seed, packmol_commands, ""
         )
-        for comp, m_compounds, rotate in zip(compound, n_compounds, fix_orientation):
+        for comp, m_compounds, orientation_line in zip(
+            compound, n_compounds, orientation
+        ):
             m_compounds = int(m_compounds)
 
             compound_xyz = _new_xyz_file()
@@ -827,7 +865,7 @@ def fill_sphere(
                 sphere[1],
                 sphere[2],
                 radius,
-                PACKMOL_CONSTRAIN if rotate else "",
+                orientation_line,
             )
         _run_packmol(input_text, filled_xyz, temp_file, packmol_file)
 
@@ -854,9 +892,9 @@ def solvate(
     use_pbc=False,
     overlap=0.2,
     seed=12345,
-    sidemax=100.0,
     edge=0.2,
     fix_orientation=False,
+    free_rotations=None,
     temp_file=None,
     packmol_file=None,
     update_port_locations=False,
@@ -883,10 +921,6 @@ def solvate(
         Minimum separation between atoms of different molecules.
     seed : int, default=12345
         Random seed to be passed to PACKMOL.
-    sidemax : float, optional, default=100.0
-        Needed to build an initial approximation of the molecule distribution in
-        PACKMOL. All system coordinates must fit with in +/- sidemax, so
-        increase sidemax accordingly to your final box size
     edge : float, units nm, default=0.2
         Buffer at the edge of the box to not place molecules. This is necessary
         in some systems because PACKMOL does not account for periodic boundary
@@ -894,6 +928,20 @@ def solvate(
     fix_orientation : bool
         Specify if solvent should not be rotated when filling box,
         default=False.
+    free_rotations : None, str, tuple of str, or list, default=None
+        Which rotations of the solvent molecules are free during the packing:
+
+        * ``None`` (the default): all rotations are free, as when this
+          parameter is not given (unless `fix_orientation` is True).
+        * One or more axes, as ``"z"``, ``"xz"`` or ``("x", "z")``: the
+          solvent molecules keep the orientation they have, except for rotations about
+          these axes, which are free. For example, with ``"z"``, flat solvent molecules
+          lying in the xy plane stay parallel to it, turning only within it.
+        * A list with one of the values above per solvent, e.g.
+          ``["z", None]``.
+
+        Cannot be combined with ``fix_orientation=True`` for the same solvent.
+        Requires PACKMOL >= 100.4.0.
     temp_file : str, default=None
         File name to write PACKMOL raw output to.
     packmol_file : str, default=None,
@@ -913,7 +961,7 @@ def solvate(
         for seed and tolerance are specified by the function parameters
         seed and overlap.
         Other command options can be found in the PACKMOL userguide:
-        http://www.ime.unicamp.br/~martinez/packmol/userguide.shtml
+        https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/
 
     Notes
     -----
@@ -937,10 +985,10 @@ def solvate(
     The following PACKMOL arguments should be specified
     by the mbuild.packing method's parameters:
 
-    "tolerance", "seed", "sidemax"
+    "tolerance", "seed"
 
     See the PACKMOL documentation for detailed explanations of these arguments:
-        http://www.ime.unicamp.br/~martinez/packmol/userguide.shtml
+        https://m3g.github.io/Packmol.jl/stable/input_files/global_keywords/
 
     Returns
     -------
@@ -959,6 +1007,7 @@ def solvate(
 
     if len(solvent) != len(n_solvent):
         raise ValueError("`n_solvent` and `n_solvent` must be of equal length.")
+    orientation = _orientation_lines(fix_orientation, free_rotations, len(solvent))
 
     # In angstroms for packmol.
     box_mins = np.asarray(min_tmp) * 10
@@ -1000,10 +1049,10 @@ def solvate(
             periodicity = (False, False, False)
         solute.save(solute_xyz.name, overwrite=True)
         input_text = PACKMOL_HEADER.format(
-            overlap, solvated_xyz.name, seed, sidemax * 10, packmol_commands, pbc_arg
+            overlap, solvated_xyz.name, seed, packmol_commands, pbc_arg
         ) + PACKMOL_SOLUTE.format(solute_xyz.name, *center_solute.tolist())
 
-        for solv, m_solvent, rotate in zip(solvent, n_solvent, fix_orientation):
+        for solv, m_solvent, orientation_line in zip(solvent, n_solvent, orientation):
             m_solvent = int(m_solvent)
             solvent_xyz = _new_xyz_file()
             solvent_xyz_list.append(solvent_xyz)
@@ -1013,7 +1062,7 @@ def solvate(
                 solvent_xyz.name,
                 m_solvent,
                 fill_arg,
-                PACKMOL_CONSTRAIN if rotate else "",
+                orientation_line,
             )
         _run_packmol(input_text, solvated_xyz, temp_file, packmol_file)
 
@@ -1034,6 +1083,44 @@ def solvate(
         os.unlink(solvated_xyz.name)
         os.unlink(solute_xyz.name)
     return solvated
+
+
+def _orientation_lines(fix_orientation, free_rotations, n):
+    """Return the PACKMOL lines of the orientation of each of `n` compounds.
+
+    `fix_orientation` is a list of `n` bools; `free_rotations` is None, the
+    axes of all compounds ("z", "xz", ("x", "z")), or a list of `n` of these.
+    """
+    if not isinstance(free_rotations, list):
+        free_rotations = [free_rotations] * n
+    if len(free_rotations) != n:
+        raise ValueError(
+            "`free_rotations` must have one entry per compound, or be given "
+            "once for all of them."
+        )
+    lines = []
+    for fixed, axes in zip(fix_orientation, free_rotations):
+        if axes is None:
+            lines.append(PACKMOL_CONSTRAIN if fixed else "")
+            continue
+        if fixed:
+            raise ValueError(
+                "`fix_orientation` and `free_rotations` cannot be both set for "
+                "the same compound."
+            )
+        letters = [c for c in "".join(axes) if c not in " ,"]
+        if (
+            not letters
+            or any(c not in "xyz" for c in letters)
+            or len(set(letters)) != len(letters)
+        ):
+            raise ValueError(
+                f"Invalid `free_rotations` value: {axes!r}. Give the free axes, "
+                'some of x, y and z (e.g. "z" or "xz"), or None (not the '
+                'string "None") for all rotations free.'
+            )
+        lines.append("free_rotations " + " ".join(letters))
+    return lines
 
 
 def _validate_mass(compound, n_compounds):
@@ -1224,3 +1311,34 @@ def _check_packmol(PACKMOL):  # pragma: no cover
                 "packmol.exe is on the path."
             )
         raise OSError(msg)
+    version = _packmol_version(PACKMOL)
+    if version is None or version < PACKMOL_MIN_VERSION:
+        found = "an older version" if version is None else ".".join(map(str, version))
+        raise OSError(
+            "mBuild requires PACKMOL >= {} (found {}, at {}).".format(
+                ".".join(map(str, PACKMOL_MIN_VERSION)), found, PACKMOL
+            )
+        )
+
+
+@cache
+def _packmol_version(packmol):  # pragma: no cover
+    """Return the version of the PACKMOL executable, or None if not found."""
+    # stdin is empty: versions without --version (< 100) read the input from it
+    proc = Popen(
+        [packmol, "--version"],
+        stdin=DEVNULL,
+        stdout=PIPE,
+        stderr=PIPE,
+        universal_newlines=True,
+    )
+    out, _ = proc.communicate(timeout=60)
+    return _parse_packmol_version(out)
+
+
+def _parse_packmol_version(text):
+    """Parse the output of `packmol --version` into a tuple of integers."""
+    match = re.search(r"packmol (\d+)\.(\d+)\.(\d+)", text)
+    if match is None:
+        return None
+    return tuple(int(v) for v in match.groups())
