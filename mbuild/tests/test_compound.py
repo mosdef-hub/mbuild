@@ -973,7 +973,7 @@ class TestCompound(BaseTest):
             assert data["bond_order"] == 2.0
 
     def test_remove_one_bonded_particle(self, ethane):
-        hydrogen = list(ethane.particles_by_name("H"))[0]
+        hydrogen = next(iter(ethane.particles_by_name("H")))
         ethane.remove(hydrogen)
 
         assert ethane.n_bonds == 6
@@ -2779,7 +2779,7 @@ class TestCompound(BaseTest):
         cloned = mb.clone(ethane)
         for child, expected in template_referrers.items():
             assert child.referrers == expected
-        for label, target in cloned.labels.items():
+        for target in cloned.labels.values():
             if isinstance(target, list):
                 for subpart in target:
                     assert cloned in subpart.referrers

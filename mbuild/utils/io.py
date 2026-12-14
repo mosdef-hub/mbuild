@@ -1,4 +1,3 @@
-# ruff: noqa: F401
 # ruff: noqa: B018
 """Module for working with external libraries.
 

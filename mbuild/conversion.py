@@ -618,7 +618,7 @@ def from_parmed(
     # Build up compound
     chain_list = []
     chain_list_label = []
-    for chain, residues in chains.items():
+    for residues in chains.values():
         if len(chains) > 1:
             chain_compound = mb.Compound()
             chain_list.append(chain_compound)

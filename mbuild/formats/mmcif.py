@@ -232,7 +232,7 @@ def _cif_rows(block, category):
     """
     prefix = category.lower() + "."
     columns = {}
-    for key in block.keys():
+    for key in block.keys():  # noqa: SIM118 (StarBlock has no __iter__)
         if key.lower().startswith(prefix):
             value = block[key]
             columns[key[len(prefix) :].lower()] = (
