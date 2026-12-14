@@ -1002,6 +1002,36 @@ class TestHoomdSimulation(BaseTest):
         assert rebuilt.forces is not sim.forces
 
     @pytest.mark.skipif(not has_hoomd, reason="hoomd is not installed")
+    def test_reused_sim_data_uses_current_positions(self):
+        """Moving a compound between sims must not be undone by the cached snapshot."""
+        octane = mb.load("CCCCCCCC", smiles=True)
+        sim = HoomdSimulation(system=octane, box=[3, 3, 3], run_on_gpu=False)
+        sim.fire(n_steps=10)
+        octane.translate([0.5, 0, 0])
+        moved = octane.xyz.copy()
+
+        reused = HoomdSimulation(
+            system=octane, box=[3, 3, 3], kick=False, run_on_gpu=False
+        )
+        assert reused.forces is sim.forces
+        reused.nvt(n_steps=0, kT=1.0, dt=1e-4, tau=1e-2)
+        assert np.allclose(octane.xyz, moved, atol=1e-4)
+
+    @pytest.mark.skipif(not has_hoomd, reason="hoomd is not installed")
+    def test_cached_sim_data_rebuilt_after_topology_change(self):
+        """Adding particles or bonds after a sim must rebuild the snapshot and forces."""
+        octane = mb.load("CCCCCCCC", smiles=True)
+        sim = HoomdSimulation(system=octane, box=[3, 3, 3], run_on_gpu=False)
+        sim.fire(n_steps=10)
+
+        methane = mb.load("C", smiles=True)
+        methane.translate_to([1.0, 1.0, 1.0])
+        octane.add(methane)
+        rebuilt = HoomdSimulation(system=octane, box=[3, 3, 3], run_on_gpu=False)
+        assert rebuilt.forces is not sim.forces
+        assert rebuilt.state.N_particles == octane.n_particles
+
+    @pytest.mark.skipif(not has_hoomd, reason="hoomd is not installed")
     def test_cached_sim_data_respects_box_and_r_cut(self):
         """Changing the box or cutoff must not silently reuse cached sim data."""
         octane = mb.load("CCCCCCCC", smiles=True)

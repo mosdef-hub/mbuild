@@ -1646,7 +1646,13 @@ class Compound:
                 )
             self.pos = np.squeeze(arrnx3)
         else:
-            for atom, coords in zip(self._particles(include_ports=False), arrnx3):
+            particles = list(self._particles(include_ports=False))
+            if len(particles) != len(arrnx3):
+                raise ValueError(
+                    f"Trying to set {len(arrnx3)} coordinates on {self}, "
+                    f"which has {len(particles)} particles."
+                )
+            for atom, coords in zip(particles, arrnx3):
                 atom.pos = coords
 
     @xyz_with_ports.setter
@@ -1666,7 +1672,13 @@ class Compound:
                 )
             self.pos = np.squeeze(arrnx3)
         else:
-            for atom, coords in zip(self._particles(include_ports=True), arrnx3):
+            particles = list(self._particles(include_ports=True))
+            if len(particles) != len(arrnx3):
+                raise ValueError(
+                    f"Trying to set {len(arrnx3)} coordinates on {self}, "
+                    f"which has {len(particles)} particles and port particles."
+                )
+            for atom, coords in zip(particles, arrnx3):
                 atom.pos = coords
 
     @property
