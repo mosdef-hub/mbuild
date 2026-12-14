@@ -305,12 +305,8 @@ class Compound(object):
         """
         if child not in self.children:
             raise ValueError(f"{child} is not a child in this compound's hiearchy.")
-        parent_hashes = np.array([p.__hash__() for p in self.particles()])
-        child_hashes = np.array([p.__hash__() for p in child.particles()])
-        matching_indices = list(
-            int(np.where(parent_hashes == i)[0][0]) for i in child_hashes
-        )
-        return matching_indices
+        particle_index = {p: idx for idx, p in enumerate(self.particles())}
+        return [particle_index[p] for p in child.particles()]
 
     @property
     def bond_tag(self):
@@ -826,9 +822,8 @@ class Compound(object):
         check_box_size : bool, optional, default=True
             Checks and warns if compound box is smaller than its bounding box after adding new_child.
         """
-        # Support batch add via lists, tuples and sets.
-        # If iterable, we will first compose all the bondgraphs of individual
-        # Compounds in the list for efficiency
+        # Support batch add via lists, tuples, and sets.
+        # If iterable, merge child bond graphs directly into self.root.bond_graph.
         from mbuild.port import Port
 
         if isinstance(new_child, Iterable) and not isinstance(new_child, str):
@@ -841,29 +836,15 @@ class Compound(object):
                         "the list-like object of child Compounds. "
                         f"total length of labels: {len(label_list)}, new_child: {len(new_child)}."
                     )
-            temp_bond_graphs = []
-            for child in compound_list:
-                # create a list of bond graphs of the children to add
-                if containment:
-                    if child.bond_graph and not isinstance(self, Port):
-                        temp_bond_graphs.append(child.bond_graph)
-
-            # compose children bond_graphs; make sure we actually have graphs to compose
-            children_bond_graph = None
-            if len(temp_bond_graphs) != 0:
-                children_bond_graph = nx.compose_all(temp_bond_graphs)
-
-            if (
-                temp_bond_graphs
-                and not isinstance(self, Port)
-                and children_bond_graph is not None
-            ):
-                # If anything is added at self level, it is no longer a particle
-                # search for self in self.root.bond_graph and remove self
-                if self.root.bond_graph.has_node(self):
-                    self.root.bond_graph.remove_node(self)
-                # Merge the bond graph of all the children into the root's
-                self.root.bond_graph.update(children_bond_graph)
+            if containment and not isinstance(self, Port):
+                root_bg = self.root.bond_graph
+                for child in compound_list:
+                    bg = child.bond_graph
+                    if bg:
+                        # Once self contains children, it is no longer a particle.
+                        if root_bg.has_node(self):
+                            root_bg.remove_node(self)
+                        root_bg.update(bg)
             for i, child in enumerate(compound_list):
                 child.bond_graph = None
                 if label is not None:
@@ -997,13 +978,12 @@ class Compound(object):
             return
 
         # Remove Port objects separately
-        ports_removed = set()
-        for obj in objs_to_remove:
-            if isinstance(obj, Port):
-                ports_removed.add(obj)
-                self._remove(obj)
-                obj.parent.children.remove(obj)
-                self._remove_references(obj)
+        ports_removed = {obj for obj in objs_to_remove if isinstance(obj, Port)}
+        if ports_removed:
+            for port in ports_removed:
+                self._remove(port)
+            self._detach_from_parents(ports_removed)
+            self._remove_references_batch(ports_removed)
 
         objs_to_remove = objs_to_remove - ports_removed
 
@@ -1012,37 +992,18 @@ class Compound(object):
                 self.reset_labels()
             return
 
-        # Get particles to remove
-        particles_to_remove = set(
-            [particle for obj in objs_to_remove for particle in obj.particles()]
-        )
+        # Get particles to remove and any container compounds they leave empty
+        particles_to_remove = {
+            particle for obj in objs_to_remove for particle in obj.particles()
+        }
+        to_remove = self._collect_empty_ancestors(particles_to_remove)
 
-        # Recursively get container compounds to remove
-        to_remove = list()
-
-        def _check_if_empty(child):
-            if child in to_remove:
-                return
-            if set(child.particles()).issubset(particles_to_remove):
-                if child.parent:
-                    to_remove.append(child)
-                    _check_if_empty(child.parent)
-                else:
-                    logger.warning(f"This will remove all particles in {self}")
-            return
-
-        for particle in particles_to_remove:
-            _check_if_empty(particle)
-
-        # Remove obj from bondgraph
+        # Remove parts from the bond graph, parent lists, and label references
         for removed_part in to_remove:
-            self._remove(removed_part)
-
-        # Remove references to object
-        for removed_part in to_remove:
-            if removed_part.parent is not None:
-                removed_part.parent.children.remove(removed_part)
-            self._remove_references(removed_part)
+            self._remove(removed_part, skip_bond_ports_for=to_remove)
+        self._detach_from_parents(to_remove)
+        if to_remove:
+            self._remove_references_batch(to_remove)
 
         # Remove ghost ports
         self._prune_ghost_ports()
@@ -1121,53 +1082,131 @@ class Compound(object):
                 port.parent.children.remove(port)
                 self._remove_references(port)
 
-    def _remove(self, removed_part):
-        """Worker for remove(). Removes bonds."""
-        if self.root.bond_graph.has_node(removed_part):
-            for neighbor in list(self.root.bond_graph.neighbors(removed_part)):
+    def _collect_empty_ancestors(self, particles_to_remove):
+        """Return removed particles and any ancestor containers left with no particles.
+
+        Counts remaining children that contain particles, per parent, so each
+        parent is scanned once.
+        """
+        from mbuild.port import Port
+
+        to_remove = set()
+        remaining_children = {}
+        warned_root = False
+        pending = list(particles_to_remove)
+
+        while pending:
+            child = pending.pop()
+            if child in to_remove:
+                continue
+            parent = child.parent
+            if parent is None:
+                if not warned_root:
+                    logger.warning(f"This will remove all particles in {self}")
+                    warned_root = True
+                continue
+            to_remove.add(child)
+            if parent not in remaining_children:
+                # Only count children that hold particles; port-only
+                # containers don't keep a parent alive.
+                remaining_children[parent] = sum(
+                    1
+                    for c in parent.children
+                    if not isinstance(c, Port) and next(c.particles(), None) is not None
+                )
+            remaining_children[parent] -= 1
+            if remaining_children[parent] == 0:
+                pending.append(parent)
+
+        return to_remove
+
+    @staticmethod
+    def _detach_from_parents(parts_to_remove):
+        """Remove all parts in `parts_to_remove` from their parent children lists once."""
+        affected_parents = {
+            part.parent for part in parts_to_remove if part.parent is not None
+        }
+        for parent in affected_parents:
+            parent.children = [c for c in parent.children if c not in parts_to_remove]
+
+    def _remove(self, removed_part, skip_bond_ports_for=None):
+        """Worker for remove(). Remove a node and its incident bonds from the bond graph.
+
+        When `skip_bond_ports_for` is provided, bonds whose other endpoint is also
+        being removed in the same batch are dropped without creating temporary ports.
+        """
+        bond_graph = self.root.bond_graph
+        if bond_graph is None or not bond_graph.has_node(removed_part):
+            return
+        for neighbor in list(bond_graph.neighbors(removed_part)):
+            if skip_bond_ports_for is None or neighbor not in skip_bond_ports_for:
                 self.root.remove_bond((removed_part, neighbor))
-            self.root.bond_graph.remove_node(removed_part)
+        bond_graph.remove_node(removed_part)
 
     def _remove_references(self, removed_part):
         """Remove labels pointing to this part and vice versa."""
-        removed_part.parent = None
+        self._remove_references_batch({removed_part})
 
-        # Remove labels in the hierarchy pointing to this part.
-        referrers_to_remove = set()
-        for referrer in removed_part.referrers:
-            if removed_part not in referrer.ancestors():
-                for label, referred_part in list(referrer.labels.items()):
-                    if referred_part is removed_part:
-                        del referrer.labels[label]
-                        referrers_to_remove.add(referrer)
-                    elif isinstance(referred_part, list):
-                        if any(p is removed_part for p in referred_part):
-                            remaining = [
-                                p for p in referred_part if p is not removed_part
-                            ]
-                            if remaining:
-                                referrer.labels[label] = remaining
-                            else:
-                                del referrer.labels[label]
-                            referrers_to_remove.add(referrer)
-        removed_part.referrers -= referrers_to_remove
+    def _remove_references_batch(self, removed_parts):
+        """Remove label references for all parts in `removed_parts` in one pass per referrer."""
+        visited, affected_referrers = self._detach_outbound_labels(removed_parts)
+        for referrer in affected_referrers:
+            self._prune_referrer_labels(referrer, visited)
+        for part in visited:
+            part.parent = None
 
-        # Remove labels in this part pointing into the hierarchy.
-        labels_to_delete = []
-        if isinstance(removed_part, Compound):
-            for label, part in list(removed_part.labels.items()):
-                if not isinstance(part, Compound):
-                    for p in part:
-                        self._remove_references(p)
-                elif removed_part not in part.ancestors():
-                    try:
-                        part.referrers.discard(removed_part)
-                    except KeyError:
-                        pass
+    @staticmethod
+    def _detach_outbound_labels(removed_parts):
+        """Clear outbound labels on removed parts and collect affected referrers."""
+        pending = list(removed_parts)
+        visited = set()
+        affected_referrers = set()
+
+        while pending:
+            part = pending.pop()
+            if part in visited:
+                continue
+            visited.add(part)
+            affected_referrers.update(part.referrers)
+            if not (isinstance(part, Compound) and part.labels):
+                continue
+            labels_to_delete = []
+            for label, target in list(part.labels.items()):
+                if isinstance(target, list):
+                    pending.extend(sub for sub in target if sub not in visited)
+                elif isinstance(target, Compound) and part not in target.ancestors():
+                    target.referrers.discard(part)
+                    labels_to_delete.append(label)
+            for label in labels_to_delete:
+                part.labels.pop(label, None)
+
+        return visited, affected_referrers
+
+    @staticmethod
+    def _prune_referrer_labels(referrer, removed_parts):
+        """Delete entries in `referrer.labels` that point to any part in `removed_parts`."""
+        referrer_ancestors = set(referrer.ancestors())
+        for label, referred_part in list(referrer.labels.items()):
+            if isinstance(referred_part, list):
+                kept = []
+                changed = False
+                for part in referred_part:
+                    if part in removed_parts and part not in referrer_ancestors:
+                        part.referrers.discard(referrer)
+                        changed = True
                     else:
-                        labels_to_delete.append(label)
-        for label in labels_to_delete:
-            removed_part.labels.pop(label, None)
+                        kept.append(part)
+                if changed:
+                    if kept:
+                        referrer.labels[label] = kept
+                    else:
+                        del referrer.labels[label]
+            elif (
+                referred_part in removed_parts
+                and referred_part not in referrer_ancestors
+            ):
+                del referrer.labels[label]
+                referred_part.referrers.discard(referrer)
 
     def referenced_ports(self):
         """Return all Ports referenced by this Compound.
@@ -1285,15 +1324,18 @@ class Compound(object):
         int
             The number of compounds this compound is directly bonded to.
         """
-        if list(self.particles()) != [self]:
+        if self.children:
             raise MBuildError(
                 "The direct_bonds method can only "
                 "be used on compounds at the bottom of their hierarchy."
             )
-        if self.direct_bonds(graph_depth=1):
-            return len(self.direct_bonds(graph_depth=1))
-        else:
+        if not self.parent:
             return 0
+        bond_graph = self.root.bond_graph
+        if bond_graph is None or not bond_graph.has_node(self):
+            return 0
+        neighbors = bond_graph[self]
+        return len(neighbors) - (1 if self in neighbors else 0)
 
     @property
     def n_bonds(self):
@@ -2061,9 +2103,7 @@ class Compound(object):
 
         # Remove all the children
         if inplace:
-            for child in children_list:
-                # Need to handle the case when child is a port
-                self.remove(child)
+            self.remove(children_list)
 
             # Re-add the particles and bonds
             self.add(particle_list)

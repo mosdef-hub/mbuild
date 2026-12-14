@@ -2918,6 +2918,95 @@ class TestCompound(BaseTest):
         cloned.add(extra, label="port[$]")
         assert extra in cloned.labels["all-ports"]
 
+    def test_n_direct_bonds_matches_direct_bonds(self):
+        for smiles in ("C", "CC", "c1ccccc1", "CC(=O)O", "CC(c1ccccc1)"):
+            mol = mb.load(smiles, smiles=True)
+            for particle in mol.particles():
+                expected = len(particle.direct_bonds(graph_depth=1))
+                assert particle.n_direct_bonds == expected
+        solo = mb.Compound(name="Ar")
+        assert solo.n_direct_bonds == 0
+        container = mb.Compound()
+        container.add(mb.Compound(name="A"))
+        container.add(mb.Compound(name="B"))
+        assert container[0].n_direct_bonds == 0
+
+    def test_batch_add_merges_bond_graphs(self):
+        c1 = mb.load("C=C", smiles=True)
+        c2 = mb.load("CC", smiles=True)
+        parent = mb.Compound(name="parent")
+        parent.bond_graph.add_node(parent)
+        parent.add([c1, c2])
+
+        assert not parent.bond_graph.has_node(parent)
+        assert c1.bond_graph is None
+        assert c2.bond_graph is None
+        assert parent.n_bonds == 12
+        bond_orders = [
+            data.get("bond_order") for _, _, data in parent.bond_graph.edges(data=True)
+        ]
+        assert 2.0 in bond_orders
+        assert 1.0 in bond_orders
+
+    def test_get_child_indices_multiple_children(self, ethane):
+        container = mb.Compound(name="pair")
+        c1 = mb.clone(ethane)
+        c2 = mb.clone(ethane)
+        container.add([c1, c2])
+        assert container.get_child_indices(c1) == list(range(c1.n_particles))
+        assert container.get_child_indices(c2) == list(
+            range(c1.n_particles, c1.n_particles + c2.n_particles)
+        )
+        with pytest.raises(ValueError):
+            container.get_child_indices(ethane)
+
+    def test_batch_remove_and_flatten_preserve_topology(self):
+        chain = mb.Compound(name="chain")
+        units = [mb.load("CC", smiles=True) for _ in range(10)]
+        chain.add(units)
+        for i in range(9):
+            chain.add_bond((units[i]["C[1]"], units[i + 1]["C[0]"]))
+
+        # Batch remove half the units and verify labels and parents are cleaned up.
+        to_drop = units[:5]
+        chain.remove(to_drop)
+        assert chain.n_particles == 5 * 8
+        assert len(chain.children) == 5
+        for unit in to_drop:
+            assert unit.parent is None
+            assert unit not in chain.labels.get("all-Compounds", [])
+
+        # Flatten remaining hierarchy and verify particles and bonds are preserved.
+        n_particles_before = chain.n_particles
+        n_bonds_before = chain.n_bonds
+        chain.flatten(inplace=True)
+        assert chain.n_particles == n_particles_before
+        assert chain.n_bonds == n_bonds_before
+        assert all(
+            isinstance(child, mb.Port) or not child.children for child in chain.children
+        )
+
+    def test_remove_clears_labels_on_removed_compound(self, ethane):
+        system = mb.Compound(name="system")
+        a, b = mb.clone(ethane), mb.clone(ethane)
+        system.add([a, b])
+        b_particles = list(b.particles())
+        system.remove(b)
+        assert not b.labels
+        for particle in b_particles:
+            assert b not in particle.referrers
+
+    def test_remove_ignores_port_only_children(self, ethane):
+        system = mb.Compound(name="system")
+        a, b = mb.clone(ethane), mb.clone(ethane)
+        system.add([a, b])
+        holder = mb.Compound(name="holder")
+        holder.add(mb.Port(anchor=next(b.particles())))
+        b.add(holder)
+        system.remove(list(b.particles()))
+        assert b not in system.children
+        assert system.n_particles == a.n_particles
+
     def test_clone_fields_do_not_alias(self, ethane):
         ethane.box = mb.Box([2.0, 3.0, 4.0])
         ethane[0]._tag = {"group": [1, 2]}
