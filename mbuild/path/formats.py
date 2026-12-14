@@ -1,11 +1,17 @@
 def to_mol2(path):
-    """Convert NetworkX graph with xyz attribute to MOL2 format including bonds"""
+    """Convert an mBuild Path to a MOL2 block, with bonds from its bond graph.
+
+    Each bead is written as an atom named after its bead name, in a
+    substructure shared by every bead of that name.
+    """
     G = path.bond_graph
 
     mol2_lines = []
 
-    # Get unique names and create mapping
-    unique_names = list({G.nodes[node]["name"] for node in G.nodes()})
+    # Substructure id per bead name, in order of first appearance
+    subst_ids = {
+        name: i for i, name in enumerate(dict.fromkeys(path.beads.tolist()), start=1)
+    }
     node_to_atom = {node: atom_num for atom_num, node in enumerate(G.nodes(), start=1)}
 
     n_atoms = len(G.nodes())
@@ -24,7 +30,7 @@ def to_mol2(path):
     for atom_num, node in enumerate(G.nodes(), start=1):
         x, y, z = path.coordinates[node]
         name = path.beads[node]
-        subst_id = unique_names.index(name) + 1
+        subst_id = subst_ids[name]
         atom_type = "CG.A"  # Generic CG atom type
         charge = 0.0
 
@@ -48,46 +54,43 @@ def to_mol2(path):
 
 
 def to_mol(path):
+    """Convert an mBuild Path to an SDF/MOL V2000 block.
+
+    Parameters
+    ----------
+    path : mbuild.path.Path
+        The path to convert. Each bead is written as an atom whose symbol is
+        the bead name without leading underscores, cut to three characters.
+
+    Returns
+    -------
+    str
+        The V2000 molfile block, terminated by the SDF record separator.
+
+    Raises
+    ------
+    ValueError
+        If the path has more than 999 beads or bonds, the V2000 limit. Use
+        ``to_mol3000`` for larger paths.
     """
-    Convert mBuild Path to SDF/MOL format
-
-    Parameters:
-    -----------
-    path : mbuild.Path
-    mol_name : str
-        Name of the molecule
-    atom_types : dict
-        Mapping of atom indices to atom type symbols (e.g., {0: 'A', 5: 'B'})
-        If None, all atoms will be 'A'
-    """
-    lines = []
-
-    # Header
-    lines.append("PATH GRAPH\n")
-    lines.append("     RDKit          3D\n")
-    lines.append("\n")
-
-    # Counts line: natoms nbonds nlist 3D chiral stext nrxn nreac nproduct v2000
     n_atoms = len(path.coordinates)
-    n_bonds = len(path.bond_graph.edges())
-    lines.append(f"{n_atoms:4d} {n_bonds:4d}  0  0  0  0  0  0  0  0999 V3000\n")
-
-    # Atom block
-    for i, (coord, bead_name) in enumerate(zip(path.coordinates, path.beads)):
-        lines.append(
-            f"{coord[0]:10.4f}{coord[1]:10.4f}{coord[2]:10.4f} {bead_name.strip('_'):<3s} 0  0  0  0  0  0  0  0  0  0  0  0\n"
+    n_bonds = path.bond_graph.number_of_edges()
+    if n_atoms > 999 or n_bonds > 999:
+        raise ValueError(
+            f"V2000 molfiles hold at most 999 atoms and bonds; this path has "
+            f"{n_atoms} beads and {n_bonds} bonds. Use to_mol3000 instead."
         )
-
-    # Bond block
-    for edge in path.bond_graph.edges():
-        # atom1, atom2, bond_type (1=single), stereo
-        lines.append(f"{edge[0] + 1:4d} {edge[1] + 1:4d}  1  0\n")
-
-    # End
-    lines.append("M  END\n")
-    lines.append("$$\n")
-
-    return "".join(lines)
+    lines = ["PATH GRAPH", "     mBuild         3D", ""]
+    lines.append(f"{n_atoms:3d}{n_bonds:3d}  0  0  0  0  0  0  0  0999 V2000")
+    for (x, y, z), bead_name in zip(path.coordinates, path.beads):
+        symbol = bead_name.lstrip("_")[:3]
+        lines.append(
+            f"{x:10.4f}{y:10.4f}{z:10.4f} {symbol:<3s} 0  0  0  0  0  0  0  0  0  0  0  0"
+        )
+    for u, v in path.bond_graph.edges():
+        lines.append(f"{u + 1:3d}{v + 1:3d}  1  0  0  0  0")
+    lines.extend(["M  END", "$$$$"])
+    return "\n".join(lines) + "\n"
 
 
 def to_mol3000(path, G=None):

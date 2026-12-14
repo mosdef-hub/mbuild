@@ -33,7 +33,7 @@ from mbuild.path.termination import (
 )
 from mbuild.tests.base_test import BaseTest
 from mbuild.utils.geometry import bounding_box
-from mbuild.utils.io import has_sympy
+from mbuild.utils.io import has_rdkit, has_sympy, import_
 
 
 class TestPaths(BaseTest):
@@ -63,6 +63,31 @@ class TestPaths(BaseTest):
             assert node[1]["name"] == compound[idx].name
         for edge1, edge2 in zip(path.bond_graph.edges(), compound.bond_graph.edges()):
             assert edge1[0] == compound.get_child_indices(edge2[0])[0]
+
+    def test_to_mol2_from_coordinates(self):
+        """Paths built from coordinates alone have no node names in the graph."""
+        path = Path(coordinates=np.arange(9.0).reshape(3, 3), bead_name="_B")
+        path.form_linear_bond_graph()
+        lines = path.to_mol2().splitlines()
+        atoms = lines[lines.index("@<TRIPOS>ATOM") + 1 : lines.index("@<TRIPOS>BOND")]
+        assert [line.split()[1] for line in atoms if line] == ["_B", "_B", "_B"]
+
+    @pytest.mark.skipif(not has_rdkit, reason="RDKit is not installed")
+    def test_to_mol_is_valid_v2000(self):
+        Chem = import_("rdkit.Chem")
+        path = straight_line(spacing=0.15, N=12, bead_name="_C")
+        block = path.to_mol()
+        assert block.splitlines()[3].endswith("V2000")
+        mol = Chem.MolFromMolBlock(block, sanitize=False, removeHs=False)
+        assert mol.GetNumAtoms() == 12
+        assert mol.GetNumBonds() == 11
+        conformer = mol.GetConformer()
+        assert np.allclose(conformer.GetPositions(), path.coordinates, atol=1e-4)
+
+    def test_to_mol_too_large(self):
+        path = straight_line(spacing=0.15, N=1000)
+        with pytest.raises(ValueError, match="to_mol3000"):
+            path.to_mol()
 
     def test_straight_line(self):
         path = Path()  # works with empty path
