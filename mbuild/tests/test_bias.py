@@ -254,13 +254,13 @@ class TestBias(BaseTest):
 
     def test_target_coordinate_outside_capture_radius_matches_fixed_weight(self):
         """Outside capture_radius the walk is identical to a fixed-weight walk."""
-        kwargs = dict(
-            termination=Termination([NumSites(15), NumAttempts(1e4)]),
-            bond_length=0.25,
-            initial_point=(0, 0, 0),
-            radius=0.22,
-            seed=14,
-        )
+        kwargs = {
+            "termination": Termination([NumSites(15), NumAttempts(1e4)]),
+            "bond_length": 0.25,
+            "initial_point": (0, 0, 0),
+            "radius": 0.22,
+            "seed": 14,
+        }
         fixed = hard_sphere_random_walk(
             bias=TargetCoordinate(target_coordinate=(3, 3, 3), weight=0.8), **kwargs
         )
@@ -326,12 +326,12 @@ class TestBias(BaseTest):
         """A ramped walk terminates inside the terminator's distance."""
         terminator = WithinCoordinate(target_coordinate=(2, 2, 2), distance=0.3)
         termination = Termination([terminator, NumAttempts(5e4)])
-        kwargs = dict(
-            bond_length=0.25,
-            initial_point=(0, 0, 0),
-            radius=0.22,
-            seed=14,
-        )
+        kwargs = {
+            "bond_length": 0.25,
+            "initial_point": (0, 0, 0),
+            "radius": 0.22,
+            "seed": 14,
+        }
         adaptive = TargetCoordinate(
             target_coordinate=(2, 2, 2),
             weight=0.2,

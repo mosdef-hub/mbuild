@@ -3,6 +3,7 @@ import logging
 import numpy as np
 import pytest
 
+import mbuild as mb
 from mbuild.formats.vasp import read_poscar, write_poscar
 from mbuild.tests.base_test import BaseTest
 
@@ -85,3 +86,62 @@ class TestVasp(BaseTest):
     def test_error_raised(self, copper_cell):
         with pytest.raises(ValueError):
             write_poscar(copper_cell, "test.poscar", coord_style="heck")
+
+    @pytest.mark.parametrize(
+        "coord_style,expected_coord",
+        [
+            ("cartesian", [2.5, 2.5, 2.5]),
+            ("direct", [0.5, 0.5, 0.5]),
+        ],
+    )
+    def test_write_poscar_units_and_scale(self, coord_style, expected_coord):
+        comp = mb.Compound(box=mb.Box([1.0, 1.0, 1.0]))
+        comp.add(mb.Particle(name="Cu", pos=[0.0, 0.0, 0.0]))
+        comp.add(mb.Particle(name="Cu", pos=[0.5, 0.5, 0.5]))
+
+        write_poscar(comp, "test.poscar", lattice_constant=2.0, coord_style=coord_style)
+        with open("test.poscar", "r") as f:
+            lines = f.readlines()
+
+        scale = float(lines[1].strip())
+        lattice = np.stack([np.fromstring(line, sep=" ") for line in lines[2:5]])
+        coords = np.stack([np.fromstring(line, sep=" ") for line in lines[8:10]])
+
+        assert np.isclose(scale, 2.0)
+        assert np.allclose(lattice, np.eye(3) * 5.0)
+        assert np.allclose(coords[0], [0.0, 0.0, 0.0])
+        assert np.allclose(coords[1], expected_coord)
+
+    def test_read_poscar_units_and_scale(self):
+        with open("fcc_cu.poscar", "w") as f:
+            f.write(
+                "Cu FCC\n"
+                "  3.615\n"
+                "  1.0 0.0 0.0\n"
+                "  0.0 1.0 0.0\n"
+                "  0.0 0.0 1.0\n"
+                "Cu\n"
+                "  4\n"
+                "Direct\n"
+                "  0.0 0.0 0.0\n"
+                "  0.5 0.5 0.0\n"
+                "  0.5 0.0 0.5\n"
+                "  0.0 0.5 0.5\n"
+            )
+
+        cu = read_poscar("fcc_cu.poscar")
+        assert np.allclose(cu.box.lengths, [0.3615, 0.3615, 0.3615])
+        assert np.allclose(cu.xyz[1], [0.18075, 0.18075, 0.0])
+
+    @pytest.mark.parametrize("coord_style", ["cartesian", "direct"])
+    def test_roundtrip_non_unit_lattice_constant(self, gilmerite, coord_style):
+        write_poscar(
+            gilmerite,
+            "test.poscar",
+            lattice_constant=2.5,
+            coord_style=coord_style,
+        )
+        new_gilmerite = read_poscar("test.poscar")
+        assert np.allclose(gilmerite.box.lengths, new_gilmerite.box.lengths)
+        assert np.allclose(gilmerite.box.angles, new_gilmerite.box.angles)
+        assert np.allclose(gilmerite.xyz, new_gilmerite.xyz)

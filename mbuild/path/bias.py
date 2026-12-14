@@ -121,9 +121,9 @@ class TargetCoordinate(Bias):
         adapt_sharpness=1.0,
     ):
         self.target_coordinate = np.asarray(target_coordinate)
+        super().__init__(weight=weight)
         self.last_r = None
         self.last_weight = None
-        super(TargetCoordinate, self).__init__(weight=weight)
 
         if terminator is not None:
             if termination_radius is not None:
@@ -184,7 +184,7 @@ class TargetCoordinate(Bias):
 
     def _attach_path(self, path, state):
         """Create access Path and RandomWalkState used by hard_sphere_random_walk."""
-        super(TargetCoordinate, self)._attach_path(path, state)
+        super()._attach_path(path, state)
         if self.capture_radius == "auto":
             self._capture_radius = 10.0 * state.bond_length
             if self._capture_radius <= self.termination_radius:
@@ -252,7 +252,7 @@ class AvoidCoordinate(Bias):
 
     def __init__(self, avoid_coordinate, weight):
         self.avoid_coordinate = np.asarray(avoid_coordinate)
-        super(AvoidCoordinate, self).__init__(weight=weight)
+        super().__init__(weight=weight)
 
     def __call__(self, candidates, coordinates, names):
         """Sorts a set of candidate coordinates according to the bias.

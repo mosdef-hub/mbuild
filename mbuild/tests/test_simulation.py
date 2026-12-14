@@ -180,7 +180,7 @@ class TestForcesHandler(BaseTest):
         """A run without a handler uses unscaled forces, even ones last turned off."""
         bond = sim._get_force(hoomd.md.bond.Harmonic)
         orig_bond_params = {p: dict(bond.params[p]) for p in bond.params}
-        run = dict(n_steps=10, kT=1.0, dt=1e-4, tau=1e-2)
+        run = {"n_steps": 10, "kT": 1.0, "dt": 1e-4, "tau": 1e-2}
 
         sim.nvt(**run, forces_handler=ForcesHandler(scale_bond=0.5))
         sim.nvt(**run, forces_handler=ForcesHandler(scale_bond=last_scale))
@@ -201,7 +201,7 @@ class TestForcesHandler(BaseTest):
         sim = HoomdSimulation(path, forcefield=pff, r_cut=0.5, run_on_gpu=False)
         angle = sim._get_force(hoomd.md.angle.Table)
         orig_U = {p: np.array(angle.params[p]["U"]) for p in angle.params}
-        run = dict(n_steps=10, kT=1.0, dt=1e-4, tau=1e-2)
+        run = {"n_steps": 10, "kT": 1.0, "dt": 1e-4, "tau": 1e-2}
 
         sim.nvt(**run, forces_handler=ForcesHandler(scale_angle=0.25))
         for p in angle.params:
@@ -444,7 +444,7 @@ class TestHoomdSimulation(BaseTest):
         """Test that only expected forces are active after cap_displacement."""
         fh = ForcesHandler(dpd=1, scale_bond=0.1, scale_angle=0)
         sim.cap_displacement(forces_handler=fh, dt=1, max_displacement=1, n_steps=10)
-        force_types = set(type(f) for f in sim.active_forces)
+        force_types = {type(f) for f in sim.active_forces}
         assert force_types == {hoomd.md.pair.DPDConservative, hoomd.md.bond.Harmonic}
 
     @pytest.mark.skipif(not has_hoomd, reason="hoomd is not installed")
@@ -950,7 +950,7 @@ class TestHoomdSimulation(BaseTest):
         with pytest.raises(TypeError, match="integrate_compounds"):
             HoomdSimulation(
                 system=octane,
-                integrate_compounds=[list(octane.particles())[0], 1],
+                integrate_compounds=[next(iter(octane.particles())), 1],
                 box_buffer=4,
                 run_on_gpu=False,
             )

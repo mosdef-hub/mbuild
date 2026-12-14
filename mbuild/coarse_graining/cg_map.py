@@ -39,7 +39,7 @@ import numpy as np
 from .convert import _sorted_components
 from .fragments import _particle_symbol, compound_to_fragment_graph
 
-__all__ = ["coarse_grain", "CGMapping"]
+__all__ = ["CGMapping", "coarse_grain"]
 
 
 @dataclass
@@ -570,7 +570,7 @@ def _cover_component(component_graph, fragment_dict):
             return []
         target = min(uncovered)
         for embedding_index in by_atom[target]:
-            fragname, emb_atoms, descriptors = embeddings[embedding_index]
+            _fragname, emb_atoms, descriptors = embeddings[embedding_index]
             if not uncovered.issuperset(emb_atoms):
                 continue
             if not compatible_with_placed(emb_atoms, descriptors, atom_descriptors):

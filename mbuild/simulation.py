@@ -174,7 +174,7 @@ class HoomdSimulation(hoomd.simulation.Simulation):
             )
 
         self.active_forces = []
-        super(HoomdSimulation, self).__init__(device=device, seed=seed)
+        super().__init__(device=device, seed=seed)
         self.create_state_from_snapshot(snapshot)
 
     def nvt(
@@ -662,7 +662,7 @@ class HoomdSimulation(hoomd.simulation.Simulation):
         lj_force = self._get_force(hoomd.md.pair.LJ)
         dpd = hoomd.md.pair.DPDConservative(nlist=lj_force.nlist)
         for param in lj_force.params:
-            dpd.params[param] = dict(A=A)
+            dpd.params[param] = {"A": A}
             dpd.r_cut[param] = lj_force.params[param]["sigma"]
         return dpd
 

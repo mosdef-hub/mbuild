@@ -1,3 +1,4 @@
+import itertools
 import string
 
 import numpy as np
@@ -78,7 +79,7 @@ def _monomer(name, x, y=0.0):
 def _polymer(n, y):
     monomers = [_monomer("EO", 0.15 * i, y) for i in range(n)]
     polymer = mb.Compound(monomers, name="PEG")
-    for a, b in zip(monomers, monomers[1:]):
+    for a, b in itertools.pairwise(monomers):
         polymer.add_bond((a[0], b[0]), bond_order=1.0)
     return polymer
 
@@ -467,7 +468,7 @@ class TestMMCIF(BaseTest):
             monomer.add_bond((carbon, oxygen), bond_order=2.0)
             monomers.append(monomer)
         polymer = _chain(monomers, "A")
-        for a, b in zip(monomers, monomers[1:]):
+        for a, b in itertools.pairwise(monomers):
             polymer.add_bond((a[1], b[0]), bond_order=1.0)
         write_mmcif(polymer, "bonds.cif", residues=["EO"])
         with open("bonds.cif") as f:

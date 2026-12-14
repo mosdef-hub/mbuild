@@ -6,8 +6,8 @@ import logging
 import math
 import time
 from collections import defaultdict
-from itertools import combinations_with_replacement
-from typing import Sequence
+from collections.abc import Sequence
+from itertools import combinations_with_replacement, pairwise
 
 import networkx as nx
 import numpy as np
@@ -106,7 +106,7 @@ class Path:
                 self.beads = bead_name.astype(BEAD_NAME_DTYPE)
             elif isinstance(bead_name, list):
                 self.beads = np.array(bead_name, dtype=BEAD_NAME_DTYPE)
-            for idx in range(len((self.coordinates))):
+            for idx in range(len(self.coordinates)):
                 self.bond_graph.add_node(idx)
         # Nothing is defined, create empty place holders for coords, bond graph and bead names
         else:
@@ -246,16 +246,16 @@ class Path:
         if connectivity == "disconnected":
             return
         elif connectivity == "linear":
-            for idx1, idx in zip(indices, indices[1:]):
+            for idx1, idx in pairwise(indices):
                 add_edge(idx1, idx)
         elif connectivity == "link-linear":
-            for idx1, idx in zip(indices, indices[1:]):
+            for idx1, idx in pairwise(indices):
                 add_edge(idx1, idx)
             if attach_index in self.bond_graph.nodes:
                 # link to previous node
                 add_edge(attach_index, indices[0])
         elif connectivity == "cycle":
-            for idx1, idx in zip(indices, indices[1:]):
+            for idx1, idx in pairwise(indices):
                 add_edge(idx1, idx)
             add_edge(indices[0], indices[-1])
         else:
@@ -286,7 +286,7 @@ class Path:
                 xyz=self.coordinates[indices[0]],
             )
 
-        for idx1, idx in zip(indices, indices[1:]):
+        for idx1, idx in pairwise(indices):
             if idx >= n_coords:
                 raise ValueError(
                     f"Index {idx=} is out of bounds for Path with {n_coords}"
@@ -353,7 +353,6 @@ class Path:
         self, u, min_bond_length, max_bond_length, excluded_bond_depth=0
     ):
         """Don't add a new particle."""
-        pass
         # return candidate_neighbors
 
     def get_bonded_sites(self):
@@ -596,12 +595,10 @@ class Path:
         print(f"Min bond length: {min(bond_lengths.values()):.4f}")
         print(f"Max bond length: {max(bond_lengths.values()):.4f}")
         print(f"Mean bond length: {np.mean(list(bond_lengths.values())):.4f}")
-        for key in bond_typesDict:
-            if not len(bond_typesDict[key]):
+        for key, value in bond_typesDict.items():
+            if not len(value):
                 continue
-            print(
-                f"{key}: Max={max(bond_typesDict[key]):.2f}, Min={min(bond_typesDict[key]):.2f}"
-            )
+            print(f"{key}: Max={max(value):.2f}, Min={min(value):.2f}")
 
         return bond_lengths, bond_typesDict
 
@@ -671,11 +668,11 @@ class Path:
         print(f"Min angle: {min(angles.values()):.2f}°")
         print(f"Max angle: {max(angles.values()):.2f}°")
         print(f"Mean angle: {np.mean(list(angles.values())):.2f}°")
-        for key in angle_typesDict:
-            if not len(angle_typesDict[key]):
+        for key, value in angle_typesDict.items():
+            if not len(value):
                 continue
             print(
-                f"{key}: Max={max(angle_typesDict[key]):.2f}°, Min={min(angle_typesDict[key]):.2f}°, Mean={np.mean(angle_typesDict[key]):.2f}°"
+                f"{key}: Max={max(value):.2f}°, Min={min(value):.2f}°, Mean={np.mean(value):.2f}°"
             )
 
         return angles, angle_typesDict
@@ -695,15 +692,15 @@ class Path:
 
 
 def lamellar(
-    path: "Path | None" = None,
+    path: Path | None = None,
     cell: Sequence[float] = (1, 1, 1),
     repeat_units: Sequence[int] = (1, 1, 1),
     initial_point: Sequence[float] = (0.0, 0.0, 0.0),
     left_to_right: bool = True,
     lattice_centerings: str = "primitive",
     base_centered_face: str = "ab",
-    bead_name: "str | BeadNamer" = "_A",
-) -> "Path":
+    bead_name: str | BeadNamer = "_A",
+) -> Path:
     """Generate a 2-D or 3-D lamellar path threading an orthogonal lattice.
 
     A single chain visits every site of the lattice exactly once, so the path
@@ -1350,9 +1347,7 @@ def hard_sphere_random_walk(
         )
     elif isinstance(termination, int):
         termination = Termination(NumSites(termination))
-    elif isinstance(termination, (tuple, list)):
-        termination = Termination(termination)
-    elif isinstance(termination, Terminator):
+    elif isinstance(termination, (tuple, list, Terminator)):
         termination = Termination(termination)
     elif not isinstance(termination, Termination):
         raise ValueError(f"Bad input {termination=} to hard_sphere_random_walk")
@@ -1391,7 +1386,7 @@ def hard_sphere_random_walk(
 
     # Initialize coordinates based on starting conditions
     # The path used for this random walk contains previous sites
-    if not path.coordinates.size == 0:
+    if path.coordinates.size != 0:
         coordinates = np.concatenate(
             (
                 path.coordinates.astype(np.float32),

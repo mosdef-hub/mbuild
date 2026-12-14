@@ -91,14 +91,14 @@ class Polymer(Compound):
     """
 
     def __init__(self, monomers=None, end_groups=None):
-        super(Polymer, self).__init__()
+        super().__init__()
         self._monomers = monomers or []
         self._end_groups = end_groups or [None, None]
         # Set default of single bond order for all monomer-monomer and monomer-group bonds
         self._monomer_bond_orders = [1 for i in self._monomers]
         self._end_group_bond_orders = [1 for i in self._end_groups]
         if not isinstance(self._end_groups, list):
-            raise ValueError(
+            raise TypeError(
                 "Please provide two end groups in a list; "
                 f"you provided {self._end_groups}"
             )
@@ -555,8 +555,7 @@ class Polymer(Compound):
         comp.add(head_port, label="up")
 
         if remove_hydrogens:
-            for p in head_hydrogens[:bond_order]:
-                _remove_hydrogens.append(p)
+            _remove_hydrogens.extend(head_hydrogens[:bond_order])
 
         tail = [p for p in comp.particles() if p.particle_tag == tail_tag]
         if len(tail) == 0:
@@ -587,8 +586,7 @@ class Polymer(Compound):
         comp.add(tail_port, label="down")
 
         if remove_hydrogens:
-            for p in tail_hydrogens[:bond_order]:
-                _remove_hydrogens.append(p)
+            _remove_hydrogens.extend(tail_hydrogens[:bond_order])
 
         comp.remove(_remove_hydrogens)
         # remove excess hydrogen ports
@@ -684,8 +682,7 @@ class Polymer(Compound):
         )
         comp.add(head_port, label="up")
         if remove_hydrogens:
-            for p in head_hydrogens[:bond_order]:
-                _remove_hydrogens.append(p)
+            _remove_hydrogens.extend(head_hydrogens[:bond_order])
 
         comp.remove(_remove_hydrogens)
 

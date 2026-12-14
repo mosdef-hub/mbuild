@@ -116,7 +116,7 @@ class TestCompound(BaseTest):
         assert myethane.n_particles == 8
         assert myethane.n_bonds == 0
         assert len(myethane.children) == 1
-        assert set([p.name for p in myethane.particles()]) == {"C", "H"}
+        assert {p.name for p in myethane.particles()} == {"C", "H"}
 
     def test_update_from_file(self, ch3):
         ch3.update_coordinates(get_fn("methyl.pdb"))
@@ -124,7 +124,7 @@ class TestCompound(BaseTest):
     def test_n_bonds_particle(self):
         comp = mb.Compound(name="A", pos=[0, 0, 0])
         with pytest.raises(MBuildError):
-            comp.n_bonds
+            _ = comp.n_bonds
 
     def test_direct_bonds_parent(self, methane):
         with pytest.raises(MBuildError):
@@ -241,7 +241,7 @@ class TestCompound(BaseTest):
 
     def test_n_direct_bonds_parent(self, ethane):
         with pytest.raises(MBuildError):
-            ethane.n_direct_bonds
+            _ = ethane.n_direct_bonds
 
     def test_n_direct_bonds(self, ethane):
         assert ethane[0].n_direct_bonds == 4
@@ -435,9 +435,12 @@ class TestCompound(BaseTest):
     )
     def test_save_simple(self, ch3, extension):
         # Can't save gsd files with Windows
-        if extension == ".gsd" and not has_hoomd:
-            return True
-        elif extension == ".sdf" and not has_openbabel:
+        if (
+            extension == ".gsd"
+            and not has_hoomd
+            or extension == ".sdf"
+            and not has_openbabel
+        ):
             return True
         outfile = "methyl_out" + extension
         ch3.save(filename=outfile)
@@ -640,7 +643,7 @@ class TestCompound(BaseTest):
             Compound(name=1)
 
     def test_add_wrong_input(self, ethane):
-        with pytest.raises(ValueError):
+        with pytest.raises(TypeError):
             ethane.add("water")
 
     def test_mass_property(self, h2o):
@@ -743,7 +746,7 @@ class TestCompound(BaseTest):
         temp_comp = mb.Compound()
         comp_list = []
         label_list = []
-        for j in range(0, 5):
+        for j in range(5):
             comp_list.append(mb.clone(h2o))
             label_list.append("water[$]")
         temp_comp.add(comp_list, label=label_list)
@@ -760,7 +763,7 @@ class TestCompound(BaseTest):
         temp_comp = mb.Compound()
         comp_list = []
         label_list = ["water"]
-        for j in range(0, 5):
+        for j in range(5):
             comp_list.append(mb.clone(h2o))
 
         with pytest.raises(ValueError):
@@ -970,7 +973,7 @@ class TestCompound(BaseTest):
             assert data["bond_order"] == 2.0
 
     def test_remove_one_bonded_particle(self, ethane):
-        hydrogen = list(ethane.particles_by_name("H"))[0]
+        hydrogen = next(iter(ethane.particles_by_name("H")))
         ethane.remove(hydrogen)
 
         assert ethane.n_bonds == 6
@@ -1023,7 +1026,7 @@ class TestCompound(BaseTest):
         assert particle not in compound.particles()
 
     def test_remove_bond(self, ch3, caplog):
-        ch_bond = list(ch3.bonds())[0]
+        ch_bond = next(iter(ch3.bonds()))
         ch3.remove_bond(ch_bond)
         assert ch3.n_bonds == 2
         with pytest.raises(MBuildError):
@@ -1168,7 +1171,7 @@ class TestCompound(BaseTest):
         water_list = []
         waters = mb.Compound()
         system = mb.Compound()
-        for i in range(0, 3):
+        for i in range(3):
             water_list.append(mb.clone(water))
 
         waters.add(water_list)
@@ -1486,10 +1489,10 @@ class TestCompound(BaseTest):
         assert cube.n_bonds == len(shape.edges)
 
         indices = {id(p): i for i, p in enumerate(cube.particles())}
-        bonds = set(
+        bonds = {
             frozenset((indices[id(p1)], indices[id(p2)])) for p1, p2 in cube.bonds()
-        )
-        assert bonds == set(frozenset(edge) for edge in shape.edges)
+        }
+        assert bonds == {frozenset(edge) for edge in shape.edges}
 
         bond_lengths = [np.linalg.norm(p1.pos - p2.pos) for p1, p2 in cube.bonds()]
         assert np.allclose(max(bond_lengths), 0.5)
@@ -2136,11 +2139,11 @@ class TestCompound(BaseTest):
 
         for n in range(2):
             child = Compound()
-            child.name = "c_{}".format(n)
+            child.name = f"c_{n}"
             comp.add(child)
             for m in range(3):
                 child_child = Compound()
-                child_child.name = "c_{0}_{1}".format(m, n)
+                child_child.name = f"c_{m}_{n}"
                 child.add(child_child)
 
         graph = comp.to_networkx()
@@ -2148,7 +2151,7 @@ class TestCompound(BaseTest):
         assert graph.number_of_edges() == 8
         assert graph.number_of_nodes() == 9
 
-        assert all([isinstance(n, Compound) for n in graph.nodes()])
+        assert all(isinstance(n, Compound) for n in graph.nodes())
 
     @pytest.mark.skipif(not has_networkx, reason="NetworkX is not installed")
     def test_to_networkx_no_hierarchy(self):
@@ -2160,7 +2163,7 @@ class TestCompound(BaseTest):
         assert graph.number_of_edges() == 0
         assert graph.number_of_nodes() == 1
 
-        assert all([isinstance(n, Compound) for n in graph.nodes()])
+        assert all(isinstance(n, Compound) for n in graph.nodes())
 
     @pytest.mark.skipif(not has_networkx, reason="NetworkX is not installed")
     def test_to_networkx_names_only(self):
@@ -2169,11 +2172,11 @@ class TestCompound(BaseTest):
 
         for n in range(2):
             child = Compound()
-            child.name = "c_{}".format(n)
+            child.name = f"c_{n}"
             comp.add(child)
             for m in range(3):
                 child_child = Compound()
-                child_child.name = "c_{0}_{1}".format(m, n)
+                child_child.name = f"c_{m}_{n}"
                 child.add(child_child)
 
         graph = comp.to_networkx(names_only=True)
@@ -2181,7 +2184,7 @@ class TestCompound(BaseTest):
         assert graph.number_of_edges() == 8
         assert graph.number_of_nodes() == 9
 
-        assert all([isinstance(n, str) for n in graph.nodes()])
+        assert all(isinstance(n, str) for n in graph.nodes())
 
     @pytest.mark.skipif(not has_mdtraj, reason="MDTraj not installed")
     def test_from_trajectory(self):
@@ -2267,7 +2270,7 @@ class TestCompound(BaseTest):
         assert graph.number_of_edges() == 8
         assert graph.number_of_nodes() == 9
 
-        assert all([isinstance(n, str) for n in graph.nodes()])
+        assert all(isinstance(n, str) for n in graph.nodes())
 
     @pytest.mark.skipif(not has_openbabel, reason="Pybel is not installed")
     def test_to_pybel(self, ethane):
@@ -2286,7 +2289,7 @@ class TestCompound(BaseTest):
     @pytest.mark.skipif(not has_openbabel, reason="Pybel is not installed")
     def test_from_pybel(self):
         pybel = import_("pybel")
-        benzene = list(pybel.readfile("mol2", get_fn("benzene.mol2")))[0]
+        benzene = next(iter(pybel.readfile("mol2", get_fn("benzene.mol2"))))
         cmpd = Compound()
         cmpd.from_pybel(benzene)
         assert benzene.OBMol.NumAtoms() == cmpd.n_particles
@@ -2312,7 +2315,7 @@ class TestCompound(BaseTest):
     @pytest.mark.skipif(not has_openbabel, reason="Pybel is not installed")
     def test_from_pybel_residues(self):
         pybel = import_("pybel")
-        pybel_mol = list(pybel.readfile("mol2", get_fn("methyl.mol2")))[0]
+        pybel_mol = next(iter(pybel.readfile("mol2", get_fn("methyl.mol2"))))
         cmpd = Compound()
         cmpd.from_pybel(pybel_mol)
         assert "LIG1" in cmpd.children[0].name
@@ -2321,9 +2324,7 @@ class TestCompound(BaseTest):
     @pytest.mark.skipif(not has_openbabel, reason="Pybel is not installed")
     def test_from_pybel_molecule(self, extension):
         pybel = import_("pybel")
-        chol = list(
-            pybel.readfile(extension, get_fn("cholesterol.{}".format(extension)))
-        )[0]
+        chol = next(iter(pybel.readfile(extension, get_fn(f"cholesterol.{extension}"))))
         cmpd = mb.Compound()
         cmpd.from_pybel(chol)
         assert chol.OBMol.NumAtoms() == cmpd.n_particles
@@ -2343,7 +2344,7 @@ class TestCompound(BaseTest):
     )
     @pytest.mark.skipif(not has_rdkit, reason="RDKit is not installed")
     def test_from_rdkit_smiles(self, test_smiles):
-        pos = list()
+        pos = []
         for _ in range(3):
             cmpd = mb.load(test_smiles, smiles=True, backend="rdkit", seed=29)
             pos.append(cmpd.xyz)
@@ -2590,7 +2591,7 @@ class TestCompound(BaseTest):
             decimal=6,
         )
 
-    @pytest.mark.parametrize("bad_value", [[1.0, 2.0], set([1, 2, 3]), {"x": 1.0}])
+    @pytest.mark.parametrize("bad_value", [[1.0, 2.0], {1, 2, 3}, {"x": 1.0}])
     def test_get_boundingbox_error(self, bad_value):
         with pytest.raises(TypeError):
             meth = mb.load(get_fn("methyl.pdb"))
@@ -2784,7 +2785,7 @@ class TestCompound(BaseTest):
         ethane = mb.load("CC", smiles=True)
         Hs = ethane.particles_by_name("H")
         ethane.remove(Hs, reset_labels=True)
-        ports = set(f"port[{i}]" for i in range(6))
+        ports = {f"port[{i}]" for i in range(6)}
         assert ports.issubset(set(ethane.labels.keys()))
 
     def test_load_molfile(self):
@@ -2808,7 +2809,7 @@ class TestCompound(BaseTest):
         shifted_pos, freud_box = methane.to_freud()
         assert freud_box.Lx == freud_box.Ly == freud_box.Lz == 2.0
 
-    tagged_smiles_groups = [
+    tagged_smiles_groups = (
         ("C", "C{tag}"),
         ("CCCC", "C{tag}CCC"),
         ("c1ccccc1", "c{tag}1ccccc1"),
@@ -2846,7 +2847,7 @@ class TestCompound(BaseTest):
         ("c1cnc[nH]1", "c{tag}1cnc[nH]1"),
         ("c1ccncc1O", "c{tag}1ccncc1O"),
         ("c1ccncc1C(=O)O", "c{tag}1ccncc1C(=O)O"),
-    ]
+    )
 
     @pytest.mark.parametrize("smiles_group", tagged_smiles_groups)
     def test_load_tagged_smiles(self, smiles_group):
@@ -2887,7 +2888,7 @@ class TestCompound(BaseTest):
         cloned = mb.clone(ethane)
         for child, expected in template_referrers.items():
             assert child.referrers == expected
-        for label, target in cloned.labels.items():
+        for target in cloned.labels.values():
             if isinstance(target, list):
                 for subpart in target:
                     assert cloned in subpart.referrers

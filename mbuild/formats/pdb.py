@@ -23,8 +23,38 @@ logger = logging.getLogger(__name__)
 # Residue names written as ATOM records: the standard amino acids and
 # nucleotides. Every other residue is written as HETATM records.
 STANDARD_RESIDUES = frozenset(
-    "ALA ARG ASN ASP CYS GLN GLU GLY HIS ILE LEU LYS MET PHE PRO SER THR "
-    "TRP TYR VAL A C G U I DA DC DG DT DI".split()
+    [
+        "ALA",
+        "ARG",
+        "ASN",
+        "ASP",
+        "CYS",
+        "GLN",
+        "GLU",
+        "GLY",
+        "HIS",
+        "ILE",
+        "LEU",
+        "LYS",
+        "MET",
+        "PHE",
+        "PRO",
+        "SER",
+        "THR",
+        "TRP",
+        "TYR",
+        "VAL",
+        "A",
+        "C",
+        "G",
+        "U",
+        "I",
+        "DA",
+        "DC",
+        "DG",
+        "DT",
+        "DI",
+    ]
 )
 
 
@@ -480,7 +510,7 @@ def _kekule_bond_orders(compound):
                 bond.GetEndAtom().SetIsAromatic(True)
         mol.UpdatePropertyCache(strict=False)
         Chem.Kekulize(mol, clearAromaticFlags=True)
-    except Exception as error:
+    except (Chem.MolSanitizeException, MBuildError) as error:
         logger.warning(
             "Aromatic bonds could not be written in Kekule form and are "
             f"written as single bonds: {error}"
@@ -787,7 +817,7 @@ def _keep_first_alt_locs(chains):
     if skipped:
         logger.warning(
             f"Only the first alternate location was read for {len(skipped)} "
-            f"residues, e.g. {sorted(skipped)[0]}."
+            f"residues, e.g. {min(skipped)}."
         )
     return kept_chains
 
