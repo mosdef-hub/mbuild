@@ -1273,6 +1273,20 @@ class TestPathUtils(BaseTest):
         # Second candidate sees one neighbor
         assert np.allclose(densities, np.array([1.0, 1.0], dtype=np.float32))
 
+    def test_target_density_periodic(self):
+        """A target across a periodic face is counted at its minimum image."""
+        candidates = np.array([[-0.9, 0.0, 0.0]], dtype=np.float32)
+        targets = np.array([[0.9, 0.0, 0.0]], dtype=np.float32)
+        box_lengths = np.array([2.0, 2.0, 2.0], dtype=np.float32)
+        r_cut = 0.5
+        assert target_density(candidates, targets, r_cut)[0] == 0
+        periodic = np.array([True, False, False])
+        assert target_density(candidates, targets, r_cut, periodic, box_lengths)[0] == 1
+        aperiodic = np.array([False, True, True])
+        assert (
+            target_density(candidates, targets, r_cut, aperiodic, box_lengths)[0] == 0
+        )
+
     def test_target_density_shape_and_dtype(self):
         candidates = np.random.rand(4, 3).astype(np.float32)
         targets = np.random.rand(10, 3).astype(np.float32)

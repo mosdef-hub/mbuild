@@ -421,6 +421,34 @@ class TestBias(BaseTest):
         periodic.state = _State()
         assert periodic.is_met(coordinates, names)
 
+    def test_target_and_avoid_type_pbc(self):
+        """Type biases count neighbors across periodic faces at their minimum image."""
+        L = 10.0
+
+        class _State:
+            pbc = np.array([True, True, True])
+            box_lengths = np.array([L, L, L], dtype=np.float32)
+            rng = np.random.default_rng(0)
+
+        coordinates = np.array([[-4.9, 0.0, 0.0]])
+        names = np.array(["A"])
+        # 0.2 nm from the A site across the +x face, and 4.9 nm from it
+        across_face = np.array([4.9, 0.0, 0.0])
+        far = np.array([0.0, 0.0, 0.0])
+        candidates = np.array([far, across_face])
+
+        target = TargetType(target_type="A", weight=1.0, r_cut=1.0)
+        target._attach_path(None, _State())
+        ranked = target(candidates=candidates, coordinates=coordinates, names=names)
+        assert np.allclose(ranked[0], across_face)
+
+        avoid = AvoidType(avoid_type="A", weight=1.0, r_cut=1.0)
+        avoid._attach_path(None, _State())
+        ranked = avoid(
+            candidates=candidates[::-1], coordinates=coordinates, names=names
+        )
+        assert np.allclose(ranked[-1], across_face)
+
     def test_target_coordinate_capture_radius_pbc(self):
         """The capture-radius ramp measures distance to the target in minimum image."""
         from mbuild.path.path_utils import target_sq_distances

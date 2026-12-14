@@ -311,7 +311,11 @@ class TargetType(Bias):
         # Only get coordinates of sites where the site name == target type
         target_coords = coordinates[names == self.target_type]
         densities = self._target_density(
-            candidates=candidates, target_coords=target_coords, r_cut=self.r_cut
+            candidates=candidates,
+            target_coords=target_coords,
+            r_cut=self.r_cut,
+            pbc=self.state.pbc,
+            box_lengths=self.state.box_lengths,
         )
         scores = self._score(densities)
         # Target type should favor larger densities, sort in descending order
@@ -346,7 +350,11 @@ class AvoidType(Bias):
         """
         target_coords = coordinates[names == self.avoid_type]
         densities = self._target_density(
-            candidates=candidates, target_coords=target_coords, r_cut=self.r_cut
+            candidates=candidates,
+            target_coords=target_coords,
+            r_cut=self.r_cut,
+            pbc=self.state.pbc,
+            box_lengths=self.state.box_lengths,
         )
         scores = self._score(densities)
         # Avoid type should favor smaller densities, sort in ascending order (np default)
