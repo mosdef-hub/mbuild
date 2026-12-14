@@ -53,7 +53,66 @@ class TestTermination(BaseTest):
             termination=Termination([ContourLength(22), NumAttempts(1e4)]),
             initial_point=(0, 0, 0),
         )
-        assert len(rw.coordinates) == 100
+        # 100 bonds of 0.22 nm
+        assert len(rw.coordinates) == 101
+
+    def test_contour_length_between_steps(self):
+        """A target that falls between two steps still terminates the walk."""
+        rw = hard_sphere_random_walk(
+            radius=0.1,
+            bond_length=0.15,
+            termination=Termination([ContourLength(1.0), NumAttempts(1e4)]),
+            seed=1,
+        )
+        # 7 bonds of 0.15 nm is the first contour length past 0.99 nm
+        assert len(rw.coordinates) == 8
+
+    def test_appended_walk_measures_only_itself(self):
+        """Re and Rg terminators ignore sites from earlier walks on the path."""
+        first = hard_sphere_random_walk(
+            radius=0.22,
+            bond_length=0.25,
+            termination=30,
+            initial_point=(0, 0, 0),
+            seed=3,
+        )
+        n_first = len(first)
+        path = hard_sphere_random_walk(
+            path=first,
+            radius=0.22,
+            bond_length=0.25,
+            termination=Termination([EndToEndDistance(1.5), NumAttempts(1e5)]),
+            seed=4,
+        )
+        walk = path.coordinates[n_first:]
+        dist = np.linalg.norm(walk[-1] - walk[0])
+        assert 1.5 - 0.01 <= dist < 1.5 + 0.25
+
+        path = hard_sphere_random_walk(
+            path=path,
+            radius=0.22,
+            bond_length=0.25,
+            termination=Termination([RadiusOfGyration(0.5), NumAttempts(1e5)]),
+            seed=5,
+        )
+        walk = path.coordinates[n_first + len(walk) :]
+        assert radius_of_gyration(walk) >= 0.5 - 0.01
+
+    def test_end_to_end_distance_periodic(self):
+        """Re is measured on unwrapped coordinates in a periodic box."""
+        box = CuboidConstraint(2, 2, 2, pbc=(True, True, True))
+        rw = hard_sphere_random_walk(
+            radius=0.22,
+            bond_length=0.25,
+            volume_constraint=box,
+            termination=Termination([EndToEndDistance(3.0), NumAttempts(1e5)]),
+            seed=2,
+        )
+        bonds = np.diff(rw.coordinates.astype(float), axis=0)
+        bonds -= np.round(bonds / 2.0) * 2.0
+        dist = np.linalg.norm(bonds.sum(axis=0))
+        # 3 nm is longer than any wrapped separation in a 2 nm box
+        assert 3.0 - 0.01 <= dist < 3.0 + 0.25
 
     def test_wall_time_termination(self):
         cube = CuboidConstraint(Lx=1, Ly=1, Lz=1)
