@@ -353,13 +353,17 @@ class Path:
 
     def remove_nodes(self, nodes_to_remove):
         """Remove coordinates, bead_names, and update bond_graph concurrently."""
+        nodes_to_remove = list(nodes_to_remove)
         mask = np.ones(len(self.coordinates), dtype=bool)
-        mask[list(nodes_to_remove)] = False
+        mask[nodes_to_remove] = False
         self.bond_graph.remove_nodes_from(nodes_to_remove)
-        G = self.bond_graph
-        self.bond_graph = nx.convert_node_labels_to_integers(
-            G, first_label=0
-        )  # renumber 0 to n
+        n_keep = int(mask.sum())
+        # Removing trailing nodes leaves the labels 0 to n_keep - 1 in place
+        if sorted(nodes_to_remove) != list(range(n_keep, len(self.coordinates))):
+            G = self.bond_graph
+            self.bond_graph = nx.convert_node_labels_to_integers(
+                G, first_label=0
+            )  # renumber 0 to n
 
         self.coordinates = self.coordinates[mask]
         self.beads = self.beads[mask]
