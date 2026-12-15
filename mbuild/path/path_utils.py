@@ -161,27 +161,44 @@ def target_sq_distances(
 
 
 @njit(cache=True, fastmath=True)
-def local_density(candidate, target_coords, r_cut):
-    """Return number of target-type sites within r_cut of candidate."""
+def local_density(candidate, target_coords, r_cut, pbc=None, box_lengths=None):
+    """Return number of target-type sites within r_cut of candidate.
+
+    On axes where ``pbc`` is True, distances use the minimum image, which
+    requires ``r_cut`` to be less than half of ``box_lengths`` on those axes.
+    """
+    if pbc is None:
+        pbc = np.array([False, False, False], dtype=np.bool_)
+    if box_lengths is None:
+        box_lengths = np.array([np.inf, np.inf, np.inf], dtype=np.float32)
     r2_cut = r_cut * r_cut
     density = 0
     for i in range(target_coords.shape[0]):
-        dx = candidate[0] - target_coords[i, 0]
-        dy = candidate[1] - target_coords[i, 1]
-        dz = candidate[2] - target_coords[i, 2]
-        dist2 = dx * dx + dy * dy + dz * dz
+        dist2 = 0.0
+        for j in range(3):
+            d = candidate[j] - target_coords[i, j]
+            if pbc[j]:
+                d -= np.round(d / box_lengths[j]) * box_lengths[j]
+            dist2 += d * d
         if dist2 < r2_cut:
             density += 1
     return density
 
 
 @njit(cache=True, fastmath=True)
-def target_density(candidates, target_coords, r_cut):
-    """For a batch of candidate sites, calculate local density of target site-types."""
+def target_density(candidates, target_coords, r_cut, pbc=None, box_lengths=None):
+    """For a batch of candidate sites, calculate local density of target site-types.
+
+    ``pbc`` and ``box_lengths`` are passed to ``local_density``.
+    """
+    if pbc is None:
+        pbc = np.array([False, False, False], dtype=np.bool_)
+    if box_lengths is None:
+        box_lengths = np.array([np.inf, np.inf, np.inf], dtype=np.float32)
     n = candidates.shape[0]
     out = np.empty(n, dtype=np.float32)
     for i in range(n):
-        out[i] = local_density(candidates[i], target_coords, r_cut)
+        out[i] = local_density(candidates[i], target_coords, r_cut, pbc, box_lengths)
     return out
 
 

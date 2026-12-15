@@ -114,6 +114,24 @@ class Terminator:
         """Implemented in sub classes of Terminator."""
         raise NotImplementedError
 
+    def _walk_coordinates(self, coordinates):
+        """Return the sites placed by the current walk, unwrapped across periodic axes.
+
+        ``coordinates`` holds every site of the path, including sites from earlier
+        walks. Consecutive sites are assumed bonded, so each bond is taken at its
+        minimum image.
+        """
+        if self.state is None:
+            return coordinates
+        walk = coordinates[self.state.init_count :]
+        pbc = self.state.pbc
+        if len(walk) < 2 or not np.any(pbc):
+            return walk
+        box_lengths = self.state.box_lengths
+        bonds = np.diff(walk.astype(np.float64), axis=0)
+        bonds[:, pbc] -= np.round(bonds[:, pbc] / box_lengths[pbc]) * box_lengths[pbc]
+        return np.concatenate((walk[:1], walk[0] + np.cumsum(bonds, axis=0)))
+
 
 class NumSites(Terminator):
     """A terminator that triggers after a certain number of successful steps.
@@ -300,9 +318,10 @@ class RadiusOfGyration(Terminator):
 
     Notes
     -----
-    This termination event will trigger once the coordinates Rg^2 is >= Rg^2 target.
+    This termination event will trigger once the walk's Rg^2 is >= Rg^2 target.
     It is possible that the final squared radius of gyration is larger than the
-    target.
+    target. Only sites placed by the current walk are included, unwrapped across
+    periodic boundaries.
 
     """
 
@@ -312,12 +331,11 @@ class RadiusOfGyration(Terminator):
         super().__init__(is_target)
 
     def is_met(self, coordinates, names):
-        # Enforce at least 2 sites
-        n = self.state.count - self.state.init_count
-        if n < 2:
+        walk = self._walk_coordinates(coordinates)
+        if len(walk) < 2:
             return False
-        center = coordinates.mean(axis=0)
-        diffs = coordinates - center
+        center = walk.mean(axis=0)
+        diffs = walk - center
         rg2 = np.mean(np.sum(diffs * diffs, axis=1))
         if rg2 >= self.rg - self.tolerance:
             self._is_met = True
@@ -326,14 +344,15 @@ class RadiusOfGyration(Terminator):
 
 
 class ContourLength(Terminator):
-    """A terminator that triggers after reaching a maximum contour length.
+    """A terminator that triggers once the walk's contour length reaches a target.
 
     Parameters
     ----------
     length : float, required
         The target contour length in units of nm.
     tolerance : float, default 0.01
-        The allowable tolerance relative to the target. In units of nm.
+        Triggers once the contour length is at least ``length - tolerance``.
+        In units of nm.
     is_target : bool, default True
         If `True`, this terminator represents a target condition that the walk
         is attempting to reach. Triggering a target condition indicates
@@ -350,13 +369,12 @@ class ContourLength(Terminator):
         super().__init__(is_target)
 
     def is_met(self, coordinates, names):
-        # Enforce at least 2 sites
-        n = self.state.count - self.state.init_count
-        if (
-            self.length - self.tolerance
-            <= n * self.state.bond_length
-            <= self.length + self.tolerance
-        ):
+        if self.state is None:
+            return False
+        n_bonds = self.state.count - self.state.init_count - 1
+        if self.state.attaches_to_path and self.state.attach_index >= 0:
+            n_bonds += 1  # bond from the attach site to the walk's first site
+        if n_bonds * self.state.bond_length >= self.length - self.tolerance:
             self._is_met = True
             return True
         return False
@@ -381,9 +399,10 @@ class EndToEndDistance(Terminator):
 
     Notes
     -----
-    This termination event will trigger once the coordinates Re is >= target Re.
+    This termination event will trigger once the walk's Re is >= target Re.
     It is possible that the final end-to-end distance is larger than the
-    target.
+    target. Re is measured between the first and last sites of the current walk,
+    unwrapped across periodic boundaries.
 
     """
 
@@ -393,13 +412,10 @@ class EndToEndDistance(Terminator):
         super().__init__(is_target)
 
     def is_met(self, coordinates, names):
-        # Enforce at least 2 sites
-        n = self.state.count - self.state.init_count
-        if n < 2:
+        walk = self._walk_coordinates(coordinates)
+        if len(walk) < 2:
             return False
-        first_site = coordinates[0]
-        last_site = coordinates[-1]
-        if np.linalg.norm(last_site - first_site) >= self.distance - self.tolerance:
+        if np.linalg.norm(walk[-1] - walk[0]) >= self.distance - self.tolerance:
             self._is_met = True
             return True
         return False

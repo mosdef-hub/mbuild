@@ -64,6 +64,22 @@ class TestPaths(BaseTest):
         for edge1, edge2 in zip(path.bond_graph.edges(), compound.bond_graph.edges()):
             assert edge1[0] == compound.get_child_indices(edge2[0])[0]
 
+    def test_to_mol2_from_coordinates(self):
+        """Paths built from coordinates alone have no node names in the graph."""
+        path = Path(coordinates=np.arange(9.0).reshape(3, 3), bead_name="_B")
+        path.form_linear_bond_graph()
+        lines = path.to_mol2().splitlines()
+        atoms = lines[lines.index("@<TRIPOS>ATOM") + 1 : lines.index("@<TRIPOS>BOND")]
+        assert [line.split()[1] for line in atoms if line] == ["_B", "_B", "_B"]
+
+    def test_to_mol2_writes_file(self):
+        path = straight_line(spacing=0.15, N=4, bead_name="_C")
+        mol2 = path.to_mol2(filename="path.mol2")
+        with open("path.mol2") as f:
+            assert f.read() == mol2 + "\n"
+        lines = mol2.splitlines()
+        assert lines[2].split()[:2] == ["4", "3"]
+
     def test_straight_line(self):
         path = Path()  # works with empty path
         straight_line(path=path, spacing=0.20, N=5, direction=(1, 0, 0))
@@ -1256,6 +1272,20 @@ class TestPathUtils(BaseTest):
         # First candidate sees one neighbor
         # Second candidate sees one neighbor
         assert np.allclose(densities, np.array([1.0, 1.0], dtype=np.float32))
+
+    def test_target_density_periodic(self):
+        """A target across a periodic face is counted at its minimum image."""
+        candidates = np.array([[-0.9, 0.0, 0.0]], dtype=np.float32)
+        targets = np.array([[0.9, 0.0, 0.0]], dtype=np.float32)
+        box_lengths = np.array([2.0, 2.0, 2.0], dtype=np.float32)
+        r_cut = 0.5
+        assert target_density(candidates, targets, r_cut)[0] == 0
+        periodic = np.array([True, False, False])
+        assert target_density(candidates, targets, r_cut, periodic, box_lengths)[0] == 1
+        aperiodic = np.array([False, True, True])
+        assert (
+            target_density(candidates, targets, r_cut, aperiodic, box_lengths)[0] == 0
+        )
 
     def test_target_density_shape_and_dtype(self):
         candidates = np.random.rand(4, 3).astype(np.float32)
