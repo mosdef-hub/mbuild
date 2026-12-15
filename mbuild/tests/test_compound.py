@@ -804,6 +804,25 @@ class TestCompound(BaseTest):
         assert sum([1 for x in group if x.name == "H"]) == 3
         assert sum([1 for x in group if x.name == "C"]) == 1
 
+    def test_particles_in_range_sorted_uncapped(self):
+        system = mb.Compound()
+        for x in np.linspace(0.0, 0.29, 30):
+            system.add(mb.Compound(name="A", pos=[x, 0.0, 0.0]))
+        group = system.particles_in_range(system[0], 0.3)
+        assert len(group) == 30
+        assert list(group) == list(system.particles())
+        assert system.box is None
+
+    def test_particles_in_range_periodic(self):
+        system = mb.Compound()
+        system.add(mb.Compound(name="A", pos=[0.05, 0.5, 0.5]))
+        system.add(mb.Compound(name="A", pos=[0.95, 0.5, 0.5]))
+        system.box = mb.Box([1, 1, 1])
+        system.periodicity = (True, True, True)
+        assert len(system.particles_in_range(system[0], 0.15)) == 2
+        system.periodicity = (False, False, False)
+        assert len(system.particles_in_range(system[0], 0.15)) == 1
+
     def test_generate_bonds(self, ch3):
         ch3.generate_bonds("H", "H", dmin=0.01, dmax=2.0)
         assert ch3.n_bonds == 3 + 3
