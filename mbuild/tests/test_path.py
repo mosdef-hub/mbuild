@@ -260,6 +260,18 @@ class TestPaths(BaseTest):
             path.coordinates, np.array([[0, 0, 0], [1, 0, 0], [4, 0, 0]])
         )
 
+    def test_remove_trailing_nodes(self):
+        path = straight_line(spacing=1, N=6, direction=(1, 0, 0))
+        path.remove_nodes(range(3, 6))
+
+        assert len(path) == 3
+        assert len(path.beads) == 3
+        assert list(path.bond_graph.nodes) == [0, 1, 2]
+        assert set(path.bond_graph.edges()) == {(0, 1), (1, 2)}
+        assert np.allclose(
+            path.coordinates, np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0]])
+        )
+
 
 class TestRandomWalk(BaseTest):
     def test_extend_coordinates(self):
