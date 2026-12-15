@@ -560,30 +560,52 @@ def _cover_component(component_graph, fragment_dict):
                     return False
         return True
 
-    def search(uncovered, atom_descriptors):
+    def search():
         """Backtracking search that builds an exact cover of the
         component's atoms from the candidate placements, respecting
         bonding-descriptor compatibility. Returns the chosen embedding
         indices, or None if no cover exists.
         """
-        if not uncovered:
-            return []
-        target = min(uncovered)
-        for embedding_index in by_atom[target]:
-            _fragname, emb_atoms, descriptors = embeddings[embedding_index]
-            if not uncovered.issuperset(emb_atoms):
-                continue
-            if not compatible_with_placed(emb_atoms, descriptors, atom_descriptors):
-                continue
-            atom_descriptors.update(descriptors)
-            rest = search(uncovered - emb_atoms, atom_descriptors)
-            if rest is not None:
-                return [embedding_index] + rest
-            for atom in emb_atoms:
-                del atom_descriptors[atom]
-        return None
+        order = sorted(atoms)
+        covered = set()
+        atom_descriptors = {}
 
-    cover = search(atoms, {})
+        def next_uncovered(position):
+            while position < len(order) and order[position] in covered:
+                position += 1
+            return position
+
+        # Each placed entry is (target position, next candidate, embedding index).
+        placed = []
+        target_position = next_uncovered(0)
+        candidate = 0
+        while target_position < len(order):
+            candidates = by_atom[order[target_position]]
+            while candidate < len(candidates):
+                embedding_index = candidates[candidate]
+                candidate += 1
+                _fragname, emb_atoms, descriptors = embeddings[embedding_index]
+                if not covered.isdisjoint(emb_atoms):
+                    continue
+                if not compatible_with_placed(emb_atoms, descriptors, atom_descriptors):
+                    continue
+                covered.update(emb_atoms)
+                atom_descriptors.update(descriptors)
+                placed.append((target_position, candidate, embedding_index))
+                target_position = next_uncovered(target_position)
+                candidate = 0
+                break
+            else:
+                if not placed:
+                    return None
+                target_position, candidate, embedding_index = placed.pop()
+                emb_atoms = embeddings[embedding_index][1]
+                covered.difference_update(emb_atoms)
+                for atom in emb_atoms:
+                    del atom_descriptors[atom]
+        return [embedding_index for _, _, embedding_index in placed]
+
+    cover = search()
     if cover is None:
         raise ValueError(
             f"Could not tile a molecule of {len(atoms)} heavy atoms with the "
