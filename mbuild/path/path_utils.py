@@ -138,7 +138,25 @@ def target_sq_distances(
     pbc=None,
     box_lengths=None,
 ):
-    """Return squared distances from target_coordinate to new_points."""
+    """
+    Return squared distances from target_coordinate to new_points.
+
+    Parameters
+    ----------
+    target_coordinate : np.ndarray
+        Single coordinate [x, y, z]
+    new_points : np.ndarray
+        Array of coordinates with shape (n, 3)
+    pbc : np.ndarray
+        Boolean array indicating periodic boundary conditions for each axis
+    box_lengths : np.ndarray
+        Box lengths for periodic boundary conditions
+
+    Returns
+    -------
+    np.ndarray
+        Squared distances from target to each point in new_points
+    """
     if pbc is None:
         pbc = np.array([False, False, False], dtype=np.bool_)
     if box_lengths is None:
@@ -236,53 +254,6 @@ def rotate_vector(v, axis, theta):
     for i in range(3):
         rotated[i] = v[i] * c + cross[i] * s + k[i] * k_dot_v * (1 - c)
     return rotated
-
-
-@njit(cache=True, fastmath=True)
-def calculate_sq_distances(
-    target_coordinate,
-    new_points,
-    pbc=None,
-    box_lengths=None,
-):
-    """
-    Return squared distances from target_coordinate to new_points.
-
-    Parameters
-    ----------
-    target_coordinate : np.ndarray
-        Single coordinate [x, y, z]
-    new_points : np.ndarray
-        Array of coordinates with shape (n, 3)
-    pbc : np.ndarray
-        Boolean array indicating periodic boundary conditions for each axis
-    box_lengths : np.ndarray
-        Box lengths for periodic boundary conditions
-
-    Returns
-    -------
-    np.ndarray
-        Squared distances from target to each point in new_points
-    """
-    if pbc is None:
-        pbc = np.array([False, False, False], dtype=np.bool_)
-    if box_lengths is None:
-        box_lengths = np.array([np.inf, np.inf, np.inf], dtype=np.float32)
-    n_points = new_points.shape[0]
-    sq_distances = np.empty(n_points, dtype=np.float32)
-    for i in range(n_points):
-        dx = target_coordinate[0] - new_points[i, 0]
-        dy = target_coordinate[1] - new_points[i, 1]
-        dz = target_coordinate[2] - new_points[i, 2]
-        # Apply PBC per-axis
-        if pbc[0]:
-            dx -= np.round(dx / box_lengths[0]) * box_lengths[0]
-        if pbc[1]:
-            dy -= np.round(dy / box_lengths[1]) * box_lengths[1]
-        if pbc[2]:
-            dz -= np.round(dz / box_lengths[2]) * box_lengths[2]
-        sq_distances[i] = dx * dx + dy * dy + dz * dz
-    return sq_distances
 
 
 @njit(cache=True, fastmath=True)
