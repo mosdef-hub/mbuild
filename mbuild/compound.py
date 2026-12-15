@@ -21,6 +21,7 @@ from mbuild.exceptions import MBuildError
 from mbuild.periodic_kdtree import PeriodicKDTree
 from mbuild.utils.geometry import bounding_box
 from mbuild.utils.io import import_
+from mbuild.utils.periodic import minimum_image
 
 __all__ = ["Compound", "Particle", "clone"]
 
@@ -1862,40 +1863,18 @@ class Compound:
             Vectorized distance between the two points following minimum
             image convention
         """
-        d = np.abs(xyz0 - xyz1)
-        if self.box is not None:
-            if np.allclose(self.box.angles, 90.0):
-                d = np.where(
-                    d > 0.5 * np.array(self.box.lengths),
-                    np.array(self.box.lengths) - d,
-                    d,
-                )
-            else:
-                raise NotImplementedError(
-                    "Periodic distance calculation is not implemented "
-                    "for non-orthorhombic boxes"
-                )
-        else:
-            """
-            raise MBuildError(f'Cannot calculate minimum periodic distance. '
-                              f'No Box set for {self}')
-            """
+        if self.box is None:
             logger.warning(
                 f"No Box object set for {self}, using rectangular bounding box"
             )
             self.box = self.get_boundingbox()
-            if np.allclose(self.box.angles, 90.0):
-                d = np.where(
-                    d > 0.5 * np.array(self.box.lengths),
-                    np.array(self.box.lengths) - d,
-                    d,
-                )
-            else:
-                raise NotImplementedError(
-                    "Periodic distance calculation is not implemented "
-                    "for non-orthorhombic boxes"
-                )
-        return np.sqrt((d**2).sum(axis=-1))
+        if not np.allclose(self.box.angles, 90.0):
+            raise NotImplementedError(
+                "Periodic distance calculation is not implemented "
+                "for non-orthorhombic boxes"
+            )
+        d = minimum_image(xyz0 - xyz1, np.asarray(self.box.lengths))
+        return np.linalg.norm(d, axis=-1)
 
     def particles_in_range(
         self,

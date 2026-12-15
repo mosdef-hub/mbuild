@@ -11,6 +11,7 @@ from gmso.parameterization import apply
 
 from mbuild import Box, Compound
 from mbuild.utils.io import import_
+from mbuild.utils.periodic import wrap
 
 hoomd = import_("hoomd")
 
@@ -1274,15 +1275,11 @@ def _set_snapshot_positions(snap, positions):
     """Write positions into a snapshot, wrapped into the half-open box [-L/2, L/2).
 
     HOOMD rejects a particle on or past a face, e.g. one nudged there by _kick
-    against a tight box. Uses floor (not round) so +L/2 maps to -L/2. Image
-    flags are reset since the positions no longer follow the previous run.
+    against a tight box. Image flags are reset since the positions no longer
+    follow the previous run.
     """
     L = np.asarray(snap.configuration.box[:3], dtype=float)
-    pos = np.array(positions, dtype=float)
-    periodic = L > 0
-    pos[:, periodic] -= L[periodic] * np.floor(
-        (pos[:, periodic] + L[periodic] / 2.0) / L[periodic]
-    )
+    pos = wrap(np.asarray(positions, dtype=float), L, mins=-L / 2.0)
     pos = pos.astype(np.float32)
     if isinstance(snap.particles.position, np.ndarray):
         snap.particles.position[:] = pos
@@ -1350,9 +1347,7 @@ def _normalize_to_box_convention(xyz, box_lengths, has_origin=True):
     # A span wider than the box has no valid periodic image.
     span = xyz.max(axis=0) - xyz.min(axis=0)
     wrappable = (L > 0) & (span <= L) & ~unplaced
-    xyz[:, wrappable] = mins[wrappable] + np.mod(
-        xyz[:, wrappable] - mins[wrappable], L[wrappable]
-    )
+    xyz = wrap(xyz, L, mins=mins, pbc=wrappable)
     return xyz, centered, origin
 
 

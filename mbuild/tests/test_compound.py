@@ -1815,6 +1815,18 @@ class TestCompound(BaseTest):
         compound.box = Box(lengths=[0.2, 0.2, 0.2], angles=[90, 90, 90])
         assert round(compound.min_periodic_distance(C_pos[0], C_pos[1]), 2) == 0.06
 
+    def test_min_periodic_dist_multiple_box_lengths(self):
+        compound = Compound()
+        compound.box = Box(lengths=[2.0, 2.0, 2.0], angles=[90, 90, 90])
+        dist = compound.min_periodic_distance(
+            np.array([0.0, 0.0, 0.0]), np.array([4.5, 0.0, 0.0])
+        )
+        assert np.isclose(dist, 0.5)
+        dists = compound.min_periodic_distance(
+            np.array([0.0, 0.0, 0.0]), np.array([[1.5, 0.0, 0.0], [0.0, 3.8, 0.0]])
+        )
+        assert np.allclose(dists, [0.5, 0.2])
+
     def test_bond_graph(self, ch3):
         compound = Compound()
         compound.add(ch3)

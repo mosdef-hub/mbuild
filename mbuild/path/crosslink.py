@@ -14,6 +14,7 @@ from scipy.spatial.transform import Rotation
 from mbuild.exceptions import PathConvergenceError
 from mbuild.path.constraints import CuboidConstraint
 from mbuild.path.path_utils import check_path
+from mbuild.utils.periodic import minimum_image, periodic_axes, wrap
 
 
 class CrosslinkerGeometry:
@@ -846,7 +847,7 @@ def _verify_direct_bond(
     box_lengths = box.box_lengths
 
     p1, p2 = coords[list(candidate)]
-    d = np.linalg.norm(_minimum_image(p2 - p1, pbc, box_lengths))
+    d = np.linalg.norm(minimum_image(p2 - p1, box_lengths, pbc))
 
     if bond_length * (1 - tolerance) <= d <= bond_length * (1 + tolerance):
         return d
@@ -1024,7 +1025,7 @@ def _solve_two_bond_positions(p1, p2, r1, r2, tolerance, pbc, box_lengths, n_sam
     difference, since p1 and p2 may in fact be closer across a periodic
     face than their unwrapped coordinates suggest.
     """
-    diff = _minimum_image(p2 - p1, pbc, box_lengths)
+    diff = minimum_image(p2 - p1, box_lengths, pbc)
     d = np.linalg.norm(diff)
     if d < 1e-12:
         return None
@@ -1078,8 +1079,8 @@ def _solve_two_bond_positions(p1, p2, r1, r2, tolerance, pbc, box_lengths, n_sam
 
 
 def _connection_bond_ok(position, p1, p2, r1, r2, tolerance, pbc, box_lengths):
-    d1 = np.linalg.norm(_minimum_image(position - p1, pbc, box_lengths))
-    d2 = np.linalg.norm(_minimum_image(position - p2, pbc, box_lengths))
+    d1 = np.linalg.norm(minimum_image(position - p1, box_lengths, pbc))
+    d2 = np.linalg.norm(minimum_image(position - p2, box_lengths, pbc))
     return r1 * (1 - tolerance) <= d1 <= r1 * (1 + tolerance) and r2 * (
         1 - tolerance
     ) <= d2 <= r2 * (1 + tolerance)
@@ -1113,30 +1114,6 @@ def two_site_crosslink():
 # =============================================================================
 
 
-def _minimum_image(diff, pbc, box_lengths):
-    """Apply minimum-image convention to displacement vector(s) along
-    periodic axes. Same convention as `check_path`'s inline wrap, kept
-    as a shared helper so every distance calc here is consistent with it.
-
-    Parameters
-    ----------
-    diff : np.ndarray (..., 3)
-        Displacement vector(s), e.g. point - reference.
-    pbc : np.ndarray (3,) bool
-    box_lengths : np.ndarray (3,) float
-
-    Returns
-    -------
-    np.ndarray, same shape as diff
-    """
-    diff = np.array(diff, dtype=float, copy=True)
-    for axis in range(3):
-        if pbc[axis] and not np.isinf(box_lengths[axis]):
-            length = box_lengths[axis]
-            diff[..., axis] -= np.round(diff[..., axis] / length) * length
-    return diff
-
-
 def _find_neighbors(coords, box, origin_idx, r_max, r_min=0.0):
     """Return neighbor indices of `origin_idx` within [r_min, r_max].
 
@@ -1155,25 +1132,16 @@ def _find_neighbors(coords, box, origin_idx, r_max, r_min=0.0):
     np.ndarray of int  –  indices into `coords`.
     """
 
-    periodic = box.pbc
-    Ls = box.box_lengths
-    boxsize = np.where(periodic & np.isfinite(Ls) & (Ls > 0), Ls, 0.0)
-
-    pts = np.asarray(coords, dtype=np.float64).copy()
-    for ax in range(3):  # cKDTree needs periodic coords in [0, L)
-        if boxsize[ax] > 0:
-            pts[:, ax] = np.mod(pts[:, ax], boxsize[ax])
-            pts[pts[:, ax] >= boxsize[ax], ax] = 0.0  # np.mod can return exactly L
-
-    tree = cKDTree(pts, boxsize=boxsize if np.any(boxsize > 0) else None)
+    box_lengths = box.box_lengths
+    pbc = periodic_axes(box_lengths, box.pbc)
+    # cKDTree needs periodic coords in [0, L)
+    pts = wrap(np.asarray(coords, dtype=np.float64), box_lengths, pbc=pbc)
+    tree = cKDTree(pts, boxsize=np.where(pbc, box_lengths, 0.0) if pbc.any() else None)
     raw = np.asarray(tree.query_ball_point(pts[origin_idx], r=r_max), dtype=np.intp)
     if raw.size == 0:
         return np.empty(0, dtype=np.intp)
 
-    d = pts[raw] - pts[origin_idx]
-    for ax in range(3):
-        if boxsize[ax] > 0:
-            d[:, ax] -= np.round(d[:, ax] / boxsize[ax]) * boxsize[ax]
+    d = minimum_image(pts[raw] - pts[origin_idx], box_lengths, pbc)
     dists = np.linalg.norm(d, axis=1)
 
     keep = (raw != origin_idx) & (dists >= r_min)
