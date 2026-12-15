@@ -3,6 +3,7 @@ channels:
   - conda-forge
 dependencies:
   - ele
+  - freud>=3.2
   - numpy>=2.0,<2.6
   - packmol>=100.4.0
   - cgsmiles>=1.0.2
