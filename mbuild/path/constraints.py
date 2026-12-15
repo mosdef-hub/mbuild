@@ -28,7 +28,55 @@ class Constraint:
         raise NotImplementedError("Must be implemented in subclasses")
 
     def sample_candidates(self, points, n_candidates, buffer, k=10, rng=None):
-        """Sample the volume for candidate points sorted by lowest local density."""
+        """Generate candidate points uniformly distributed inside the volume,
+        optionally ranked by lowest local density around existing points.
+
+        Parameters
+        ----------
+        points : ndarray, shape (N, 3) or None
+            Existing points inside the volume. If provided, the candidate
+            points will be sorted so that points in regions of lowest local
+            density appear first. Non-finite points are ignored.
+            If None or empty, candidates are returned in random order.
+        n_candidates : int
+            Number of candidate points to sample uniformly inside the volume.
+        buffer : float
+            Distance to keep sampled points away from the volume boundary.
+        k : int, optional, default 10
+            Number of neighbors to use for local density. Capped at the number
+            of existing points.
+        rng : numpy.random.Generator, optional
+            Random number generator. A new default generator is used if None.
+
+        Returns
+        -------
+        candidates : ndarray, shape (n_candidates, 3)
+            Candidate points inside the volume. If `points` is given,
+            the array is sorted so that points with the greatest distance to
+            their k-th nearest neighbor (lowest local density) appear first.
+        """
+        if rng is None:
+            rng = np.random.default_rng()
+        candidates = self._sample_uniform(n_candidates, buffer, rng)
+        if points is None or len(points) == 0:
+            return candidates
+        points = np.asarray(points)
+        points = points[np.isfinite(points).all(axis=1)]
+        if len(points) == 0:
+            return candidates
+        tree = cKDTree(points)
+        dists, _ = tree.query(candidates, k=min(k, len(points)))
+        if dists.ndim == 1:
+            density_metric = dists
+        else:
+            density_metric = dists[:, -1]
+        sorted_order = np.argsort(-density_metric)  # negative = biggest first
+        return candidates[sorted_order]
+
+    def _sample_uniform(self, n_candidates, buffer, rng):
+        """Return ``n_candidates`` points sampled uniformly inside the volume,
+        at least ``buffer`` away from the boundary.
+        """
         raise NotImplementedError("Must be implemented in subclasses")
 
     def find_low_density_points(self, points, n_candidates, buffer, k=10, rng=None):
@@ -98,51 +146,12 @@ class CuboidConstraint(Constraint):
             pbc=self.pbc,
         )
 
-    def sample_candidates(self, points, n_candidates, buffer, k=10, rng=None):
-        """Generate candidate points uniformly distributed inside the box,
-        optionally ranked by lowest local density around existing points.
-
-        Parameters
-        ----------
-        points : ndarray, shape (N, 3) or None
-            Existing points inside the volume. If provided, the candidate
-            points will be sorted so that points in regions of lowest local
-            density appear first.
-            If None or empty, candidates are returned in random order.
-        n_candidates : int
-            Number of candidate points to sample uniformly inside the sphere.
-        k : int, optional, default 10
-            Number of neighbors to use for local density.
-        buffer : float
-            Edge buffer to subtract from the box edge, ensuring sampled
-            points remain at least `buffer` distance away from the boundary.
-
-        Returns
-        -------
-        candidates : ndarray, shape (n_candidates, 3)
-            Candidate points inside the volume. If `points` is given,
-            the array is sorted so that points with the greatest distance to
-            the nearest neighbor (lowest local density) appear first.
-        """
-        if rng is None:
-            rng = np.random.default_rng()
+    def _sample_uniform(self, n_candidates, buffer, rng):
         # Create random candidates inside the box to test and sample from
         candidates = rng.uniform(
             self.mins + buffer, self.maxs - buffer, size=(n_candidates, 3)
         )
-        if points is None or len(points) == 0:
-            return candidates
-        # Existing points given, sort candidates by local density
-        points = np.asarray(points)
-        points = points[np.isfinite(points).all(axis=1)]  # Filter out np.inf values
-        tree = cKDTree(points)
-        dists, _ = tree.query(candidates, k=k)
-        if dists.ndim == 1:
-            density_metric = dists
-        else:
-            density_metric = dists[:, -1]
-        sorted_order = np.argsort(-density_metric)  # negative = biggest first
-        return candidates[sorted_order]
+        return candidates
 
     def wrap(self, points):
         """Wrap an array of points into the box using periodic boundary conditions.
@@ -215,34 +224,7 @@ class SphereConstraint(Constraint):
             buffer=buffer,
         )
 
-    def sample_candidates(self, points, n_candidates, buffer, k=10, rng=None):
-        """Generate candidate points uniformly distributed inside the sphere,
-        optionally ranked by lowest local density around existing points.
-
-        Parameters
-        ----------
-        points : ndarray, shape (N, 3) or None
-            Existing points inside the volume. If provided, the candidate
-            points will be sorted so that points in regions of lowest local
-            density appear first.
-            If None or empty, candidates are returned in random order.
-        n_candidates : int
-            Number of candidate points to sample uniformly inside the sphere.
-        k : int, optional, default 10
-            Number of neighbors to use for local density.
-        buffer : float
-            Radial buffer to subtract from the sphere radius, ensuring sampled
-            points remain at least `buffer` distance away from the boundary.
-
-        Returns
-        -------
-        candidates : ndarray, shape (n_candidates, 3)
-            Candidate points inside the volume. If `points` is given,
-            the array is sorted so that points with the greatest distance to
-            the nearest neighbor (lowest local density) appear first.
-        """
-        if rng is None:
-            rng = np.random.default_rng()
+    def _sample_uniform(self, n_candidates, buffer, rng):
         effective_radius = self.radius - buffer
         eff_inner = (
             min(self.excluded_inner_radius + buffer, effective_radius)
@@ -254,19 +236,7 @@ class SphereConstraint(Constraint):
         u = rng.random(size=n_candidates)
         radii = (u * (effective_radius**3 - eff_inner**3) + eff_inner**3) ** (1 / 3)
         candidates = self.center + dirs * radii[:, None]
-        # If just sampling from the volume, no KDTree needed
-        if points is None or len(points) == 0:
-            return candidates
-        # Want to sample around existing points, sort by local density
-        points = np.asarray(points)
-        tree = cKDTree(points)
-        dists, _ = tree.query(candidates, k=k)
-        if dists.ndim == 1:
-            density_metric = dists
-        else:
-            density_metric = dists[:, -1]
-        sorted_order = np.argsort(-density_metric)  # negative = biggest first
-        return candidates[sorted_order]
+        return candidates
 
 
 class CylinderConstraint(Constraint):
@@ -344,34 +314,7 @@ class CylinderConstraint(Constraint):
             periodic=self.periodic_height,
         )
 
-    def sample_candidates(self, points, n_candidates, buffer, k=10, rng=None):
-        """Generate candidate points uniformly distributed inside the cylinder,
-        optionally ranked by lowest local density around existing points.
-
-        Parameters
-        ----------
-        points : ndarray, shape (N, 3) or None
-            Existing points inside the volume. If provided, the candidate
-            points will be sorted so that points in regions of lowest local
-            density appear first.
-            If None or empty, candidates are returned in random order.
-        n_candidates : int
-            Number of candidate points to sample uniformly.
-        k : int, optional, default 10
-            Number of neighbors to use for local density.
-        buffer : float
-            Radial buffer to subtract from the radius and height, ensuring sampled
-            points remain at least `buffer` distance away from the boundary.
-
-        Returns
-        -------
-        candidates : ndarray, shape (n_candidates, 3)
-            Candidate points inside the volume. If `points` is given,
-            the array is sorted so that points with the greatest distance to
-            the nearest neighbor (lowest local density) appear first.
-        """
-        if rng is None:
-            rng = np.random.default_rng()
+    def _sample_uniform(self, n_candidates, buffer, rng):
         eff_radius = max(self.radius - buffer, 0.0)
         eff_inner = (
             min(self.excluded_inner_radius + buffer, eff_radius)
@@ -390,18 +333,7 @@ class CylinderConstraint(Constraint):
         x = self.center[0] + r * np.cos(theta)
         y = self.center[1] + r * np.sin(theta)
         candidates = np.column_stack((x, y, z))
-        if points is None or len(points) == 0:
-            return candidates
-        # Existing points given, rank by lowest local density
-        points = np.asarray(points)
-        tree = cKDTree(points)
-        dists, _ = tree.query(candidates, k=k)
-        if dists.ndim == 1:
-            density_metric = dists
-        else:
-            density_metric = dists[:, -1]
-        sorted_order = np.argsort(-density_metric)  # negative = biggest first
-        return candidates[sorted_order]
+        return candidates
 
 
 @njit(cache=True, fastmath=True)

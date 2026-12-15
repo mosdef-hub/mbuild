@@ -736,6 +736,26 @@ class TestRandomWalk(BaseTest):
         assert len(path1.coordinates) == len(path2.coordinates)
         assert np.allclose(path1.coordinates, path2.coordinates, atol=1e-6)
 
+    @pytest.mark.parametrize(
+        "constraint",
+        [
+            CuboidConstraint(Lx=6, Ly=6, Lz=6),
+            SphereConstraint(center=(0, 0, 0), radius=3),
+            CylinderConstraint(radius=3, height=6),
+        ],
+    )
+    def test_sample_candidates_fewer_points_than_k(self, constraint):
+        points = np.array([[0.5, 0.5, 0.5], [1.0, 1.0, 1.0]])
+        candidates = constraint.sample_candidates(
+            points, n_candidates=100, buffer=0.1, k=10, rng=np.random.default_rng(3)
+        )
+        assert candidates.shape == (100, 3)
+        assert constraint.is_inside(candidates, buffer=0.1).all()
+        farthest = np.linalg.norm(
+            candidates[:, None, :] - points[None, :, :], axis=2
+        ).max(axis=1)
+        assert np.all(np.diff(farthest) <= 1e-9)
+
     def test_walk_inside_cube(self):
         path = Path()
         cube = CuboidConstraint(Lx=5, Ly=5, Lz=5)

@@ -477,6 +477,7 @@ def crosslink(
             "In the future, more candidatesGenerator functions will be used to handle placement "
             "on a case by case basis."
         )
+    candidatesGenerator = direct_crosslink if crosslinkKey == 0 else one_site_crosslink
     if isinstance(crosslink_bond_length, (float, int)) and crosslinker is not None:
         crosslink_bond_lengthList = [crosslink_bond_length] * len(
             crosslinker.connection_sites
@@ -513,38 +514,18 @@ def crosslink(
                 f"after placing {n_placed}/{n_crosslinks} crosslinks."
             )
 
-        if crosslinkKey == 0:
-            candidatesGenerator = direct_crosslink
-            generator_kwargs = {
-                "coords": path.coordinates,
-                "backbone_sites": backbone_sitesArray,
-                "crosslink_bond_lengthList": crosslink_bond_lengthList,
-                "bond_tolerance": tolerance,
-                "rng": rng,
-                "bond_graph": backbone_graph,
-                "minimum_intrachain_depth": minimum_intrachain_depth,
-                "box": box,
-            }
-        elif crosslinkKey == 1:
-            candidatesGenerator = one_site_crosslink
-            generator_kwargs = {
-                "coords": path.coordinates,
-                "backbone_sites": backbone_sitesArray,
-                "crosslink_bond_lengthList": crosslink_bond_lengthList,
-                "bond_tolerance": tolerance,
-                "rng": rng,
-                "bond_graph": backbone_graph,
-                "minimum_intrachain_depth": minimum_intrachain_depth,
-                "box": box,
-            }
-        elif crosslinkKey == 2:
-            raise ValueError(f"Unsupported for {crosslinker} as of now.")
-        else:
-            candidatesGenerator = None  # 3 sites and more.
-
         # validate generated sites
         crosslinker_pos = None  # stays None if we never generate viable candidates
-        for candidate in candidatesGenerator(**generator_kwargs):
+        for candidate in candidatesGenerator(
+            coords=path.coordinates,
+            backbone_sites=backbone_sitesArray,
+            crosslink_bond_lengthList=crosslink_bond_lengthList,
+            bond_tolerance=tolerance,
+            rng=rng,
+            bond_graph=backbone_graph,
+            minimum_intrachain_depth=minimum_intrachain_depth,
+            box=box,
+        ):
             if crosslinkKey == 0:
                 crosslinker_pos = _verify_direct_bond(
                     candidate,
