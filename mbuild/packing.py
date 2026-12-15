@@ -65,6 +65,9 @@ PACKMOL_CONSTRAIN = """
 fix_orientation
 """
 
+# Converts density / mass (kg/m^3 / amu) to number density (nm^-3)
+DENSITY_TO_NUMBER = 0.60224
+
 
 def check_packmol_args(custom_args):
     # List of all available packmol_inputs.
@@ -257,25 +260,9 @@ def fill_box(
 
     if box is not None:
         (box, my_mins, my_maxs) = _validate_box(box)
-    if not isinstance(compound, (list, set)):
-        compound = [compound]
-    if n_compounds is not None and not isinstance(n_compounds, (list, set)):
-        n_compounds = [n_compounds]
-    if not isinstance(fix_orientation, (list, set)):
-        fix_orientation = [fix_orientation] * len(compound)
-
-    if (
-        compound is not None
-        and n_compounds is not None
-        and len(compound) != len(n_compounds)
-    ):
-        raise ValueError("`compound` and `n_compounds` must be of equal length.")
-
-    if compound is not None and len(compound) != len(fix_orientation):
-        raise ValueError(
-            "`compound`, `n_compounds`, and `fix_orientation` must be of equal length."
-        )
-    orientation = _orientation_lines(fix_orientation, free_rotations, len(compound))
+    compound, n_compounds, orientation = _normalize_compounds(
+        compound, n_compounds, fix_orientation, free_rotations
+    )
 
     if density is not None:
         total_mass = _validate_mass(compound, n_compounds)
@@ -292,60 +279,25 @@ def fill_box(
                     [val * L for val in aspect_ratio]
                 )
         if n_compounds is None and box is not None:
-            if len(compound) == 1:
-                # Conversion from kg/m^3 / amu * nm^3 to dimensionless units
-                n_compounds = [
-                    int(
-                        density
-                        / total_mass
-                        * np.prod(np.asarray(box.lengths))
-                        * 0.60224
-                    )
-                ]
-            else:
-                if compound_ratio is None:
-                    raise ValueError(
-                        "Determing `n_compounds` from `density` and `box` for "
-                        "systems with more than one compound type requires "
-                        "`compound_ratio`"
-                    )
-                if len(compound) != len(compound_ratio):
-                    raise ValueError(
-                        "Length of `compound_ratio` must equal length of `compound`"
-                    )
-                prototype_mass = 0
-                for c, r in zip(compound, compound_ratio):
-                    prototype_mass += r * c.mass
-                # Conversion from kg/m^3 / amu * nm^3 to dimensionless units
-                n_prototypes = int(
-                    density
-                    / prototype_mass
-                    * np.prod(np.asarray(box.lengths))
-                    * 0.60224
-                )
-                n_compounds = []
-                for c in compound_ratio:
-                    n_compounds.append(int(n_prototypes * c))
+            n_compounds = _n_compounds_from_density(
+                compound,
+                density,
+                np.prod(np.asarray(box.lengths)),
+                compound_ratio,
+                total_mass,
+            )
 
     # Convert nm to angstroms for PACKMOL.
     # TODO how to handle box starts and ends
     # not really a thing a box would know?
     box_mins = np.asarray(my_mins) * 10
     box_maxs = np.asarray(my_maxs) * 10
-    overlap *= 10
     if use_pbc and edge != 0:
         raise ValueError("edge must be 0 if use_pbc is set to True")
     # Apply edge buffer
     box_maxs = [a_max - (edge * 10) for a_max in box_maxs]
     box_mins = [a_min + (edge * 10) for a_min in box_mins]
     box_arg = box_mins + box_maxs
-
-    # generate string of addl. packmol inputs given in packmol_args
-    packmol_commands = ""
-    if packmol_args:
-        check_packmol_args(packmol_args)
-        for arg, val in packmol_args.items():
-            packmol_commands += f"{arg} {val} \n"
 
     # Build the input file for each compound and call packmol.
     filled_xyz = _new_xyz_file()
@@ -363,8 +315,8 @@ def fill_box(
             )
             pbc_arg = ""
             periodicity = (False, False, False)
-        input_text = PACKMOL_HEADER.format(
-            overlap, filled_xyz.name, seed, packmol_commands, pbc_arg
+        input_text = _packmol_header(
+            overlap, filled_xyz.name, seed, packmol_args, pbc_arg
         )
         for comp, m_compounds, orientation_line in zip(
             compound, n_compounds, orientation
@@ -514,24 +466,9 @@ def fill_region(
     """
     # check that the user has the PACKMOL binary on their PATH
     _check_packmol(PACKMOL)
-    if not isinstance(compound, (list, set)):
-        compound = [compound]
-    if not isinstance(n_compounds, (list, set)):
-        n_compounds = [n_compounds]
-    if not isinstance(fix_orientation, (list, set)):
-        fix_orientation = [fix_orientation] * len(compound)
-
-    if (
-        compound is not None
-        and n_compounds is not None
-        and len(compound) != len(n_compounds)
-    ):
-        raise ValueError("`compound` and `n_compounds` must be of equal length.")
-    if compound is not None and len(compound) != len(fix_orientation):
-        raise ValueError(
-            "`compound`, `n_compounds`, and `fix_orientation` must be of equal length."
-        )
-    orientation = _orientation_lines(fix_orientation, free_rotations, len(compound))
+    compound, n_compounds, orientation = _normalize_compounds(
+        compound, n_compounds, fix_orientation, free_rotations
+    )
     if bounds is not None:
         if not isinstance(bounds, (list)):
             raise TypeError(
@@ -577,25 +514,13 @@ def fill_region(
             container.append(bound)
     container = [_validate_box(bounding) for bounding in container]
 
-    # In angstroms for packmol.
-    overlap *= 10
-
-    # generate string of addl. packmol inputs given in packmol_args
-    packmol_commands = ""
-    if packmol_args:
-        check_packmol_args(packmol_args)
-        for arg, val in packmol_args.items():
-            packmol_commands += f"{arg} {val} \n"
-
     # Build the input file and call packmol.
     filled_xyz = _new_xyz_file()
 
     # List to hold file handles for the temporary compounds
     compound_xyz_list = []
     try:
-        input_text = PACKMOL_HEADER.format(
-            overlap, filled_xyz.name, seed, packmol_commands, ""
-        )
+        input_text = _packmol_header(overlap, filled_xyz.name, seed, packmol_args)
         for comp, m_compounds, orientation_line, items_n in zip(
             compound, n_compounds, orientation, container
         ):
@@ -771,25 +696,9 @@ def fill_sphere(
     else:
         raise TypeError("`sphere` must be a list")
 
-    if not isinstance(compound, (list, set)):
-        compound = [compound]
-    if n_compounds is not None and not isinstance(n_compounds, (list, set)):
-        n_compounds = [n_compounds]
-    if not isinstance(fix_orientation, (list, set)):
-        fix_orientation = [fix_orientation] * len(compound)
-
-    if (
-        compound is not None
-        and n_compounds is not None
-        and len(compound) != len(n_compounds)
-    ):
-        raise ValueError("`compound` and `n_compounds` must be of equal length.")
-
-    if compound is not None and len(compound) != len(fix_orientation):
-        raise ValueError(
-            "`compound`, `n_compounds`, and `fix_orientation` must be of equal length."
-        )
-    orientation = _orientation_lines(fix_orientation, free_rotations, len(compound))
+    compound, n_compounds, orientation = _normalize_compounds(
+        compound, n_compounds, fix_orientation, free_rotations
+    )
 
     for coord in sphere[:3]:
         if coord < sphere[3]:
@@ -801,44 +710,17 @@ def fill_sphere(
     if density is not None:
         total_mass = _validate_mass(compound, n_compounds)
         if n_compounds is None:
-            if len(compound) == 1:
-                # Conversion from kg/m^3 / amu * nm^3 to dimensionless units
-                n_compounds = [
-                    int(density / total_mass * (4 / 3 * np.pi * radius**3) * 0.60224)
-                ]
-            else:
-                if compound_ratio is None:
-                    raise ValueError(
-                        "Determing `n_compounds` from `density` for systems "
-                        "with more than one compound type requires"
-                        "`compound_ratio`"
-                    )
-                if len(compound) != len(compound_ratio):
-                    raise ValueError(
-                        "Length of `compound_ratio` must equal length of `compound`"
-                    )
-                prototype_mass = 0
-                for c, r in zip(compound, compound_ratio):
-                    prototype_mass += r * c.mass
-                # Conversion from kg/m^3 / amu * nm^3 to dimensionless units
-                n_prototypes = int(
-                    density / prototype_mass * (4 / 3 * np.pi * radius**3) * 0.60224
-                )
-                n_compounds = []
-                for c in compound_ratio:
-                    n_compounds.append(int(n_prototypes * c))
+            n_compounds = _n_compounds_from_density(
+                compound,
+                density,
+                4 / 3 * np.pi * radius**3,
+                compound_ratio,
+                total_mass,
+            )
 
     # In angstroms for packmol.
     sphere = np.multiply(sphere, 10)
     radius *= 10
-    overlap *= 10
-
-    # generate string of addl. packmol inputs given in packmol_args
-    packmol_commands = ""
-    if packmol_args:
-        check_packmol_args(packmol_args)
-        for arg, val in packmol_args.items():
-            packmol_commands += f"{arg} {val} \n"
 
     # Build the input file for each compound and call packmol.
     filled_xyz = _new_xyz_file()
@@ -846,9 +728,7 @@ def fill_sphere(
     # List to hold file handles for the temporary compounds
     compound_xyz_list = []
     try:
-        input_text = PACKMOL_HEADER.format(
-            overlap, filled_xyz.name, seed, packmol_commands, ""
-        )
+        input_text = _packmol_header(overlap, filled_xyz.name, seed, packmol_args)
         for comp, m_compounds, orientation_line in zip(
             compound, n_compounds, orientation
         ):
@@ -998,21 +878,13 @@ def solvate(
     _check_packmol(PACKMOL)
 
     (box, min_tmp, max_tmp) = _validate_box(box)
-    if not isinstance(solvent, (list, set)):
-        solvent = [solvent]
-    if not isinstance(n_solvent, (list, set)):
-        n_solvent = [n_solvent]
-    if not isinstance(fix_orientation, (list, set)):
-        fix_orientation = [fix_orientation] * len(solvent)
-
-    if len(solvent) != len(n_solvent):
-        raise ValueError("`n_solvent` and `n_solvent` must be of equal length.")
-    orientation = _orientation_lines(fix_orientation, free_rotations, len(solvent))
+    solvent, n_solvent, orientation = _normalize_compounds(
+        solvent, n_solvent, fix_orientation, free_rotations
+    )
 
     # In angstroms for packmol.
     box_mins = np.asarray(min_tmp) * 10
     box_maxs = np.asarray(max_tmp) * 10
-    overlap *= 10
     if use_pbc and edge != 0:
         raise ValueError("edge must be 0 if use_pbc is set to True")
     if center_solute:
@@ -1023,12 +895,6 @@ def solvate(
     box_maxs = np.subtract(box_maxs, edge * 10)
     box_mins = np.add(box_mins, edge * 10)
     box_arg = list(box_mins) + list(box_maxs)
-    # generate string of addl. packmol inputs given in packmol_args
-    packmol_commands = ""
-    if packmol_args:
-        check_packmol_args(packmol_args)
-        for arg, val in packmol_args.items():
-            packmol_commands += f"{arg} {val} \n"
 
     # Build the input file for each compound and call packmol.
     solvated_xyz = _new_xyz_file()
@@ -1048,8 +914,8 @@ def solvate(
             pbc_arg = ""
             periodicity = (False, False, False)
         solute.save(solute_xyz.name, overwrite=True)
-        input_text = PACKMOL_HEADER.format(
-            overlap, solvated_xyz.name, seed, packmol_commands, pbc_arg
+        input_text = _packmol_header(
+            overlap, solvated_xyz.name, seed, packmol_args, pbc_arg
         ) + PACKMOL_SOLUTE.format(solute_xyz.name, *center_solute.tolist())
 
         for solv, m_solvent, orientation_line in zip(solvent, n_solvent, orientation):
@@ -1083,6 +949,86 @@ def solvate(
         os.unlink(solvated_xyz.name)
         os.unlink(solute_xyz.name)
     return solvated
+
+
+def _normalize_compounds(compound, n_compounds, fix_orientation, free_rotations):
+    """Wrap the per-compound packing arguments in lists and validate them.
+
+    Returns
+    -------
+    compound : list of mb.Compound
+    n_compounds : list of int, or None if `n_compounds` is None
+    orientation : list of str
+        PACKMOL orientation lines, one per compound.
+    """
+    if not isinstance(compound, (list, set)):
+        compound = [compound]
+    if n_compounds is not None and not isinstance(n_compounds, (list, set)):
+        n_compounds = [n_compounds]
+    if not isinstance(fix_orientation, (list, set)):
+        fix_orientation = [fix_orientation] * len(compound)
+
+    if n_compounds is not None and len(compound) != len(n_compounds):
+        raise ValueError("`compound` and `n_compounds` must be of equal length.")
+    if len(compound) != len(fix_orientation):
+        raise ValueError(
+            "`compound`, `n_compounds`, and `fix_orientation` must be of equal length."
+        )
+    orientation = _orientation_lines(fix_orientation, free_rotations, len(compound))
+    return compound, n_compounds, orientation
+
+
+def _n_compounds_from_density(compound, density, volume, compound_ratio, total_mass):
+    """Return the number of each compound that fills `volume` at `density`.
+
+    Parameters
+    ----------
+    compound : list of mb.Compound
+    density : float, units kg/m^3
+    volume : float, units nm^3
+    compound_ratio : list of float or None
+        Required when `compound` has more than one item.
+    total_mass : float, units amu
+        Mass of one of each compound; used when `compound` has one item.
+
+    Returns
+    -------
+    n_compounds : list of int
+    """
+    if len(compound) == 1:
+        return [int(density / total_mass * volume * DENSITY_TO_NUMBER)]
+    if compound_ratio is None:
+        raise ValueError(
+            "Determining `n_compounds` from `density` for systems with more "
+            "than one compound type requires `compound_ratio`."
+        )
+    if len(compound) != len(compound_ratio):
+        raise ValueError("Length of `compound_ratio` must equal length of `compound`")
+    prototype_mass = sum(r * c.mass for c, r in zip(compound, compound_ratio))
+    n_prototypes = int(density / prototype_mass * volume * DENSITY_TO_NUMBER)
+    return [int(n_prototypes * r) for r in compound_ratio]
+
+
+def _packmol_header(overlap, output, seed, packmol_args, pbc_arg=""):
+    """Return the file-level section of a PACKMOL input file.
+
+    Parameters
+    ----------
+    overlap : float, units nm
+    output : str
+        Path PACKMOL writes the packed structure to.
+    seed : int
+    packmol_args : dict or None
+        Extra file-level PACKMOL keywords; see `check_packmol_args`.
+    pbc_arg : str, default=""
+        PACKMOL `pbc` line, or empty for no periodic boundaries.
+    """
+    packmol_commands = ""
+    if packmol_args:
+        check_packmol_args(packmol_args)
+        for arg, val in packmol_args.items():
+            packmol_commands += f"{arg} {val} \n"
+    return PACKMOL_HEADER.format(overlap * 10, output, seed, packmol_commands, pbc_arg)
 
 
 def _orientation_lines(fix_orientation, free_rotations, n):
