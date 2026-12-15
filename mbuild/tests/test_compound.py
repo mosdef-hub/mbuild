@@ -16,7 +16,6 @@ from mbuild.utils.io import (
     has_coxeter,
     has_foyer,
     has_hoomd,
-    has_intermol,
     has_mdtraj,
     has_networkx,
     has_openbabel,
@@ -804,6 +803,25 @@ class TestCompound(BaseTest):
         assert sum([1 for x in group if x.name == "H"]) == 3
         assert sum([1 for x in group if x.name == "C"]) == 1
 
+    def test_particles_in_range_sorted_uncapped(self):
+        system = mb.Compound()
+        for x in np.linspace(0.0, 0.29, 30):
+            system.add(mb.Compound(name="A", pos=[x, 0.0, 0.0]))
+        group = system.particles_in_range(system[0], 0.3)
+        assert len(group) == 30
+        assert list(group) == list(system.particles())
+        assert system.box is None
+
+    def test_particles_in_range_periodic(self):
+        system = mb.Compound()
+        system.add(mb.Compound(name="A", pos=[0.05, 0.5, 0.5]))
+        system.add(mb.Compound(name="A", pos=[0.95, 0.5, 0.5]))
+        system.box = mb.Box([1, 1, 1])
+        system.periodicity = (True, True, True)
+        assert len(system.particles_in_range(system[0], 0.15)) == 2
+        system.periodicity = (False, False, False)
+        assert len(system.particles_in_range(system[0], 0.15)) == 1
+
     def test_generate_bonds(self, ch3):
         ch3.generate_bonds("H", "H", dmin=0.01, dmax=2.0)
         assert ch3.n_bonds == 3 + 3
@@ -1311,7 +1329,6 @@ class TestCompound(BaseTest):
         assert p3ht1.n_particles == 33
         assert p3ht1.n_bonds == 33
 
-    @pytest.mark.skipif(not has_openbabel, reason="Open Bable package not installed")
     def test_to_smiles(self, ethane, benzene):
         # Test predefined molecule
         eth_smiles = "CC"
@@ -1324,6 +1341,19 @@ class TestCompound(BaseTest):
         for smiles in ["CCO", "CC(O)O", "Cc1ccccc1"]:
             compound = mb.load(smiles, smiles=True)
             assert compound.to_smiles() == smiles
+
+        aspirin = "CC(=O)Oc1ccccc1C(=O)O"
+        assert mb.load(aspirin, smiles=True).to_smiles() == aspirin
+
+    def test_to_smiles_charged(self):
+        acetate = mb.load("CC(=O)[O-]", smiles=True)
+        for bond in acetate.bonds():
+            acetate.bond_graph.edges[bond]["bond_order"] = 0.0
+        assert acetate.to_smiles() == "CC(=O)[O-]"
+
+    def test_to_smiles_invalid_backend(self, ethane):
+        with pytest.raises(NotImplementedError):
+            ethane.to_smiles(backend="foo")
 
     @pytest.mark.parametrize("extension", [(".xyz"), (".pdb"), (".mol2"), (".gro")])
     def test_update_coordinates(self, ethane, extension):
@@ -1467,41 +1497,6 @@ class TestCompound(BaseTest):
         trajectory = compound.to_trajectory(box=tilted_box)
         assert np.all(np.isclose(trajectory.unitcell_lengths, [2.0, 2.0, 2.0]))
         assert np.all(np.isclose(trajectory.unitcell_angles, [60.0, 80.0, 100.0]))
-
-    @pytest.mark.skipif(not has_intermol, reason="InterMol is not installed")
-    def test_intermol_conversion1(self, ethane, h2o):
-        compound = Compound([ethane, h2o])
-
-        intermol_system = compound.to_intermol()
-        assert len(intermol_system.molecule_types) == 1
-        assert "Compound" in intermol_system.molecule_types
-        assert len(intermol_system.molecule_types["Compound"].bond_forces) == 9
-
-        assert len(intermol_system.molecule_types["Compound"].molecules) == 1
-        molecules = list(intermol_system.molecule_types["Compound"].molecules)
-        assert len(molecules[0].atoms) == 11
-
-    @pytest.mark.skipif(not has_intermol, reason="InterMol is not installed")
-    def test_intermol_conversion2(self, ethane, h2o):
-        # 2 distinct Ethane objects.
-        compound = Compound([ethane, mb.clone(ethane), h2o])
-
-        molecule_types = [ethane.name, h2o.name]
-        intermol_system = compound.to_intermol(molecule_types=molecule_types)
-        assert len(intermol_system.molecule_types) == 2
-        assert "Ethane" in intermol_system.molecule_types
-        assert "H2O" in intermol_system.molecule_types
-
-        assert len(intermol_system.molecule_types["Ethane"].bond_forces) == 7
-        assert len(intermol_system.molecule_types["H2O"].bond_forces) == 2
-
-        assert len(intermol_system.molecule_types["Ethane"].molecules) == 2
-        ethanes = list(intermol_system.molecule_types["Ethane"].molecules)
-        assert len(ethanes[0].atoms) == len(ethanes[1].atoms) == 8
-
-        assert len(intermol_system.molecule_types["H2O"].molecules) == 1
-        h2os = list(intermol_system.molecule_types["H2O"].molecules)
-        assert len(h2os[0].atoms) == 3
 
     @pytest.mark.skipif(not has_coxeter, reason="coxeter is not installed")
     def test_coxeter_conversion(self):
@@ -2378,17 +2373,15 @@ class TestCompound(BaseTest):
         assert (np.diff(np.vstack(pos).reshape(len(pos), -1), axis=0) == 0).all()
 
     @pytest.mark.skipif(not has_openbabel, reason="Pybel is not installed")
-    def test_get_smiles(self):
+    def test_to_smiles_pybel(self):
         test_strings = ["CCO", "CCCCCCCC", "c1ccccc1", "CC(=O)Oc1ccccc1C(=O)O"]
         for test_string in test_strings:
             my_cmp = mb.load(test_string, smiles=True, backend="pybel")
+            smiles = my_cmp.to_smiles(backend="pybel")
             if test_string == "CC(=O)Oc1ccccc1C(=O)O":
-                try:
-                    assert my_cmp.get_smiles() == test_string
-                except AssertionError:
-                    assert my_cmp.get_smiles() == "CC(=O)OC1=C([CH][CH][CH][CH]1)C(=O)O"
+                assert smiles in (test_string, "CC(=O)OC1=C([CH][CH][CH][CH]1)C(=O)O")
             else:
-                assert my_cmp.get_smiles() == test_string
+                assert smiles == test_string
 
     @pytest.mark.skipif(not has_openbabel, reason="Pybel is not installed")
     def test_sdf(self, methane):

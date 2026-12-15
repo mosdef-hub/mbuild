@@ -1,5 +1,6 @@
 import pytest
 
+import mbuild as mb
 from mbuild.lib.recipes import TiledCompound
 from mbuild.tests.base_test import BaseTest
 
@@ -39,3 +40,9 @@ class TestTiledCompound(BaseTest):
         nz = 2
         with pytest.raises(ValueError):
             TiledCompound(betacristobalite, [nx, ny, nz])
+
+    def test_non_orthorhombic_box(self, betacristobalite):
+        tile = mb.clone(betacristobalite)
+        tile.box = mb.Box(lengths=tile.box.lengths, angles=[90.0, 90.0, 120.0])
+        with pytest.raises(NotImplementedError):
+            TiledCompound(tile, [2, 1, 1])
