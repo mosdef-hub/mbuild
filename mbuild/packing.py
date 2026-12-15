@@ -271,26 +271,7 @@ def fill_box(
                 total_mass,
             )
 
-    # Convert nm to angstroms for PACKMOL.
-    box_mins = np.asarray(my_mins) * 10
-    box_maxs = np.asarray(my_maxs) * 10
-    if use_pbc and edge != 0:
-        raise ValueError("edge must be 0 if use_pbc is set to True")
-    # Apply edge buffer
-    box_maxs = [a_max - (edge * 10) for a_max in box_maxs]
-    box_mins = [a_min + (edge * 10) for a_min in box_mins]
-    box_arg = box_mins + box_maxs
-
-    if use_pbc:
-        pbc_arg = "pbc {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}".format(*box_arg)
-        fill_arg = ""
-        periodicity = (True, True, True)
-    else:
-        fill_arg = "inside box {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}".format(
-            *box_arg
-        )
-        pbc_arg = ""
-        periodicity = (False, False, False)
+    fill_arg, pbc_arg, periodicity = _box_constraint(my_mins, my_maxs, edge, use_pbc)
 
     structures = [
         (comp, n, fill_arg, orientation_line)
@@ -793,30 +774,12 @@ def solvate(
         solvent, n_solvent, fix_orientation, free_rotations
     )
 
+    fill_arg, pbc_arg, periodicity = _box_constraint(min_tmp, max_tmp, edge, use_pbc)
     # In angstroms for packmol.
-    box_mins = np.asarray(min_tmp) * 10
-    box_maxs = np.asarray(max_tmp) * 10
-    if use_pbc and edge != 0:
-        raise ValueError("edge must be 0 if use_pbc is set to True")
     if center_solute:
-        center_solute = (box_maxs + box_mins) / 2
+        center_solute = (np.asarray(max_tmp) * 10 + np.asarray(min_tmp) * 10) / 2
     else:
         center_solute = solute.pos * 10
-    # Apply edge buffer
-    box_maxs = np.subtract(box_maxs, edge * 10)
-    box_mins = np.add(box_mins, edge * 10)
-    box_arg = list(box_mins) + list(box_maxs)
-
-    if use_pbc:
-        pbc_arg = "pbc {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}".format(*box_arg)
-        fill_arg = ""
-        periodicity = (True, True, True)
-    else:
-        fill_arg = "inside box {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}".format(
-            *box_arg
-        )
-        pbc_arg = ""
-        periodicity = (False, False, False)
 
     solute_arg = "center\n    fixed {:.3f} {:.3f} {:.3f} 0. 0. 0.".format(
         *center_solute.tolist()
@@ -836,6 +799,41 @@ def solvate(
         packmol_file=packmol_file,
         update_port_locations=update_port_locations,
     )
+
+
+def _box_constraint(mins, maxs, edge, use_pbc):
+    """Return the PACKMOL lines that confine molecules to a box.
+
+    Parameters
+    ----------
+    mins, maxs : list-like of float, units nm
+        Box corners.
+    edge : float, units nm
+        Buffer kept free of molecules inside each box face.
+    use_pbc : bool
+        Pack with periodic boundaries instead of an `inside box` constraint.
+
+    Returns
+    -------
+    fill_arg : str
+        Per-structure `inside box` line, or empty when `use_pbc` is True.
+    pbc_arg : str
+        File-level `pbc` line, or empty when `use_pbc` is False.
+    periodicity : tuple of bool
+
+    Raises
+    ------
+    ValueError
+        If `use_pbc` is True and `edge` is not 0.
+    """
+    if use_pbc and edge != 0:
+        raise ValueError("edge must be 0 if use_pbc is set to True")
+    box_mins = np.asarray(mins) * 10 + edge * 10
+    box_maxs = np.asarray(maxs) * 10 - edge * 10
+    box_arg = "{:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}".format(*box_mins, *box_maxs)
+    if use_pbc:
+        return "", f"pbc {box_arg}", (True, True, True)
+    return f"inside box {box_arg}", "", (False, False, False)
 
 
 def _pack(
