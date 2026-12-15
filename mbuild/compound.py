@@ -2674,14 +2674,16 @@ class Compound:
 
         Parameters
         ----------
-        compound : mb.Compound.
-            The mbuild compound to be converted.
-        backend : str, optional, default="pybel"
-            Backend used to do the conversion.
+        backend : str, optional, default="rdkit"
+            Backend used to do the conversion, either "rdkit" or "pybel".
 
         Return
         ------
         smiles_string : str
+
+        See Also
+        --------
+        mbuild.conversion.to_smiles
         """
         return conversion.to_smiles(self, backend)
 
@@ -2721,39 +2723,6 @@ class Compound:
             coords_only=coords_only,
             ignore_box_warn=ignore_box_warn,
         )
-
-    def to_intermol(self, molecule_types=None):  # pragma: no cover
-        """Create an InterMol system from a Compound.
-
-        Parameters
-        ----------
-        molecule_types : list or tuple of subclasses of Compound
-
-        Returns
-        -------
-        intermol_system : intermol.system.System
-
-        See Also
-        --------
-        mbuild.conversion.to_intermol
-        """
-        return conversion.to_intermol(compound=self, molecule_types=molecule_types)
-
-    def get_smiles(self):
-        """Get SMILES string for compound.
-
-        Bond order is guessed with pybel and may lead to incorrect SMILES
-        strings.
-
-        Returns
-        -------
-        smiles_string: str
-        """
-        pybel_cmp = self.to_pybel()
-        pybel_cmp.OBMol.PerceiveBondOrders()
-        # we only need the smiles string
-        smiles = pybel_cmp.write().split()[0]
-        return smiles
 
     def __getitem__(self, selection):
         """Get item from Compound."""
