@@ -267,3 +267,90 @@ class TestPolymer(BaseTest):
         del extra_port
         gc.collect()
         assert port_ref() is None
+
+    def test_build_coordinates_aligns_monomers(self, ethane_monomer):
+        rng = np.random.default_rng(0)
+        steps = rng.normal(size=(8, 3))
+        steps /= np.linalg.norm(steps, axis=1)[:, None]
+        coordinates = np.cumsum(0.3 * steps, axis=0)
+        chain = Polymer()
+        chain.add_monomer(ethane_monomer, head_tag="<", tail_tag=">", separation=0.15)
+        chain.build(n=8, coordinates=coordinates, add_hydrogens=False)
+        for i, monomer in enumerate(chain.children):
+            tagged = {p.particle_tag: p.pos for p in monomer.particles()}
+            head_to_tail = tagged[">"] - tagged["<"]
+            tangent = coordinates[min(i + 1, 7)] - coordinates[max(i - 1, 0)]
+            cos = head_to_tail.dot(tangent) / (
+                np.linalg.norm(head_to_tail) * np.linalg.norm(tangent)
+            )
+            assert np.isclose(cos, 1.0)
+            assert np.allclose(monomer.center, coordinates[i])
+
+    def test_build_coordinates_aligns_end_groups(self, ethane_monomer):
+        rng = np.random.default_rng(1)
+        steps = rng.normal(size=(6, 3))
+        steps /= np.linalg.norm(steps, axis=1)[:, None]
+        coordinates = np.cumsum(0.3 * steps, axis=0)
+        chain = Polymer()
+        chain.add_monomer(ethane_monomer, head_tag="<", tail_tag=">", separation=0.15)
+        chain.add_end_groups(
+            mb.load("C{*}(=O)O", smiles=True), bond_tag="*", separation=0.15
+        )
+        chain.build(n=4, coordinates=coordinates, add_hydrogens=False)
+        for group, position, neighbor in zip(
+            chain.end_groups,
+            (coordinates[0], coordinates[-1]),
+            (coordinates[1], coordinates[-2]),
+        ):
+            anchor = next(p for p in group.particles() if p.particle_tag == "*")
+            to_anchor = anchor.pos - group.center
+            to_neighbor = neighbor - position
+            cos = to_anchor.dot(to_neighbor) / (
+                np.linalg.norm(to_anchor) * np.linalg.norm(to_neighbor)
+            )
+            assert np.isclose(cos, 1.0)
+            assert np.allclose(group.center, position)
+
+    def test_build_too_few_coordinates(self, ethane_monomer):
+        chain = Polymer()
+        chain.add_monomer(ethane_monomer, head_tag="<", tail_tag=">", separation=0.15)
+        with pytest.raises(ValueError, match="coordinates has 3 sites"):
+            chain.build(n=5, coordinates=np.zeros((3, 3)))
+
+    def test_default_separation(self, ethane_monomer):
+        chain = Polymer()
+        chain.add_monomer(ethane_monomer, head_tag="<", tail_tag=">")
+        chain.add_end_groups(mb.load("C{*}O", smiles=True), bond_tag="*")
+        chain.build(n=3)
+        assert len(chain.children) == 5
+        assert chain.available_ports() == []
+
+    def test_default_separation_without_hydrogens(self):
+        chain = Polymer()
+        monomer = mb.load("Cl{<}CCCl{>}", smiles=True)
+        with pytest.raises(ValueError, match="Pass `separation` explicitly"):
+            chain.add_monomer(monomer, head_tag="<", tail_tag=">")
+
+    def test_big_smiles_head_tail_order(self):
+        chain = Polymer.from_big_smiles("{[<]CC[>],[>]CC(C)[<]}")
+        chain.build(n=2, sequence="AB")
+        linked_tags = {
+            frozenset((a.particle_tag, b.particle_tag))
+            for a, b in chain.bonds()
+            if a.parent is not b.parent and a.particle_tag and b.particle_tag
+        }
+        assert linked_tags == {frozenset(("[<]", "[>]"))}
+
+    def test_big_smiles_end_groups(self):
+        chain = Polymer.from_big_smiles("{[<]CC[>];[<]CCl,[>]CO}")
+        head_group, tail_group = chain.end_groups
+        assert "O" in [p.name for p in head_group.particles()]
+        assert "Cl" in [p.name for p in tail_group.particles()]
+        chain.build(n=3)
+        assert len(chain.children) == 5
+
+    def test_big_smiles_undirected_end_groups(self):
+        chain = Polymer.from_big_smiles("{$CC$;$CO,$CCl}")
+        head_group, tail_group = chain.end_groups
+        assert "O" in [p.name for p in head_group.particles()]
+        assert "Cl" in [p.name for p in tail_group.particles()]
