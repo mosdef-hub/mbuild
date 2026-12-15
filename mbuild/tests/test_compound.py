@@ -16,7 +16,6 @@ from mbuild.utils.io import (
     has_coxeter,
     has_foyer,
     has_hoomd,
-    has_intermol,
     has_mdtraj,
     has_networkx,
     has_openbabel,
@@ -1467,41 +1466,6 @@ class TestCompound(BaseTest):
         trajectory = compound.to_trajectory(box=tilted_box)
         assert np.all(np.isclose(trajectory.unitcell_lengths, [2.0, 2.0, 2.0]))
         assert np.all(np.isclose(trajectory.unitcell_angles, [60.0, 80.0, 100.0]))
-
-    @pytest.mark.skipif(not has_intermol, reason="InterMol is not installed")
-    def test_intermol_conversion1(self, ethane, h2o):
-        compound = Compound([ethane, h2o])
-
-        intermol_system = compound.to_intermol()
-        assert len(intermol_system.molecule_types) == 1
-        assert "Compound" in intermol_system.molecule_types
-        assert len(intermol_system.molecule_types["Compound"].bond_forces) == 9
-
-        assert len(intermol_system.molecule_types["Compound"].molecules) == 1
-        molecules = list(intermol_system.molecule_types["Compound"].molecules)
-        assert len(molecules[0].atoms) == 11
-
-    @pytest.mark.skipif(not has_intermol, reason="InterMol is not installed")
-    def test_intermol_conversion2(self, ethane, h2o):
-        # 2 distinct Ethane objects.
-        compound = Compound([ethane, mb.clone(ethane), h2o])
-
-        molecule_types = [ethane.name, h2o.name]
-        intermol_system = compound.to_intermol(molecule_types=molecule_types)
-        assert len(intermol_system.molecule_types) == 2
-        assert "Ethane" in intermol_system.molecule_types
-        assert "H2O" in intermol_system.molecule_types
-
-        assert len(intermol_system.molecule_types["Ethane"].bond_forces) == 7
-        assert len(intermol_system.molecule_types["H2O"].bond_forces) == 2
-
-        assert len(intermol_system.molecule_types["Ethane"].molecules) == 2
-        ethanes = list(intermol_system.molecule_types["Ethane"].molecules)
-        assert len(ethanes[0].atoms) == len(ethanes[1].atoms) == 8
-
-        assert len(intermol_system.molecule_types["H2O"].molecules) == 1
-        h2os = list(intermol_system.molecule_types["H2O"].molecules)
-        assert len(h2os[0].atoms) == 3
 
     @pytest.mark.skipif(not has_coxeter, reason="coxeter is not installed")
     def test_coxeter_conversion(self):

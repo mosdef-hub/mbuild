@@ -2053,60 +2053,6 @@ def to_freud(compound):
     return moved_positions, freud_box
 
 
-def to_intermol(compound, molecule_types=None):  # pragma: no cover
-    """Create an InterMol system from a Compound.
-
-    Parameters
-    ----------
-    compound : mb.Compound
-        The mbuild Compound that need to be converted.
-    molecule_types : list or tuple of subclasses of Compound
-
-    Returns
-    -------
-    intermol_system : intermol.system.System
-    """
-    import simtk.unit as u
-    from intermol.atom import Atom as InterMolAtom
-    from intermol.molecule import Molecule
-    from intermol.system import System
-
-    if isinstance(molecule_types, list):
-        molecule_types = tuple(molecule_types)
-    elif molecule_types is None:
-        molecule_types = (compound.name,)
-    intermol_system = System()
-
-    last_molecule_compound = None
-    for atom_index, atom in enumerate(compound.particles()):
-        for parent in atom.ancestors():
-            # Don't want inheritance via isinstance().
-            if parent.name in molecule_types:
-                # Check if we have encountered this molecule type before.
-                if parent.name not in intermol_system.molecule_types:
-                    _add_intermol_molecule_type(intermol_system, parent)
-                if parent != last_molecule_compound:
-                    last_molecule_compound = parent
-                    last_molecule = Molecule(name=parent.name)
-                    intermol_system.add_molecule(last_molecule)
-                break
-        else:
-            # Should never happen if molecule_types only contains
-            # type(compound)
-            raise ValueError(
-                f"Found an atom {atom} that is not part of any of the "
-                f"specified molecule types {molecule_types}"
-            )
-
-        # Add the actual intermol atoms.
-        intermol_atom = InterMolAtom(
-            atom_index + 1, name=atom.name, residue_index=1, residue_name="RES"
-        )
-        intermol_atom.position = atom.pos * u.nanometers
-        last_molecule.add_atom(intermol_atom)
-    return intermol_system
-
-
 def load_tagged_smiles(
     smiles,
     seed=0,
@@ -2238,28 +2184,6 @@ def load_tagged_smiles(
                     p2.particle_tag = tag_value
     tagged_comp.name = name
     return tagged_comp
-
-
-def _add_intermol_molecule_type(intermol_system, parent):  # pragma: no cover
-    """Create a molecule type for the parent and add bonds.
-
-    This method takes an intermol system and adds a
-    parent compound, including its particles and bonds, to it.
-    """
-    from intermol.forces.abstract_bond_type import (
-        AbstractBondType as InterMolBond,
-    )
-    from intermol.moleculetype import MoleculeType
-
-    molecule_type = MoleculeType(name=parent.name)
-    intermol_system.add_molecule_type(molecule_type)
-
-    for index, parent_atom in enumerate(parent.particles()):
-        parent_atom.index = index + 1
-
-    for atom1, atom2 in parent.bonds():
-        intermol_bond = InterMolBond(atom1.index, atom2.index)
-        molecule_type.bond_forces.add(intermol_bond)
 
 
 def _infer_element_from_compound(compound, guessed_elements):

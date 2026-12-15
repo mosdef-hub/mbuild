@@ -2729,23 +2729,6 @@ class Compound:
             ignore_box_warn=ignore_box_warn,
         )
 
-    def to_intermol(self, molecule_types=None):  # pragma: no cover
-        """Create an InterMol system from a Compound.
-
-        Parameters
-        ----------
-        molecule_types : list or tuple of subclasses of Compound
-
-        Returns
-        -------
-        intermol_system : intermol.system.System
-
-        See Also
-        --------
-        mbuild.conversion.to_intermol
-        """
-        return conversion.to_intermol(compound=self, molecule_types=molecule_types)
-
     def get_smiles(self):
         """Get SMILES string for compound.
 
