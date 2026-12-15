@@ -37,27 +37,11 @@ seed {2}
 {4}
 """
 
-PACKMOL_SOLUTE = """
-structure {0}
-    number 1
-    center
-    fixed {1:.3f} {2:.3f} {3:.3f} 0. 0. 0.
-end structure
-"""
-
-PACKMOL_BOX = """
+PACKMOL_STRUCTURE = """
 structure {0}
     number {1:d}
     {2}
     {3}
-end structure
-"""
-
-PACKMOL_SPHERE = """
-structure {0}
-    number {1:d}
-    inside sphere {2:.3f} {3:.3f} {4:.3f} {5:.3f}
-    {6}
 end structure
 """
 
@@ -288,8 +272,6 @@ def fill_box(
             )
 
     # Convert nm to angstroms for PACKMOL.
-    # TODO how to handle box starts and ends
-    # not really a thing a box would know?
     box_mins = np.asarray(my_mins) * 10
     box_maxs = np.asarray(my_maxs) * 10
     if use_pbc and edge != 0:
@@ -299,56 +281,34 @@ def fill_box(
     box_mins = [a_min + (edge * 10) for a_min in box_mins]
     box_arg = box_mins + box_maxs
 
-    # Build the input file for each compound and call packmol.
-    filled_xyz = _new_xyz_file()
-
-    # create a list to contain the file handles for the compound temp files
-    compound_xyz_list = []
-    try:
-        if use_pbc:
-            pbc_arg = "pbc {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}".format(*box_arg)
-            fill_arg = ""
-            periodicity = (True, True, True)
-        else:
-            fill_arg = "inside box {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}".format(
-                *box_arg
-            )
-            pbc_arg = ""
-            periodicity = (False, False, False)
-        input_text = _packmol_header(
-            overlap, filled_xyz.name, seed, packmol_args, pbc_arg
+    if use_pbc:
+        pbc_arg = "pbc {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}".format(*box_arg)
+        fill_arg = ""
+        periodicity = (True, True, True)
+    else:
+        fill_arg = "inside box {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}".format(
+            *box_arg
         )
-        for comp, m_compounds, orientation_line in zip(
-            compound, n_compounds, orientation
-        ):
-            m_compounds = int(m_compounds)
+        pbc_arg = ""
+        periodicity = (False, False, False)
 
-            compound_xyz = _new_xyz_file()
-            compound_xyz_list.append(compound_xyz)
-
-            comp.save(compound_xyz.name, decimals=decimals, overwrite=True)
-            input_text += PACKMOL_BOX.format(
-                compound_xyz.name,
-                m_compounds,
-                fill_arg,
-                orientation_line,
-            )
-        _run_packmol(input_text, filled_xyz, temp_file, packmol_file)
-        # Create the topology and update the coordinates.
-        filled = Compound(periodicity=periodicity)
-        filled = _create_topology(filled, compound, n_compounds)
-        filled.update_coordinates(
-            filled_xyz.name, update_port_locations=update_port_locations
-        )
-        filled.box = box
-
-    # ensure that the temporary files are removed from the machine after filling
-    finally:
-        for file_handle in compound_xyz_list:
-            file_handle.close()
-            os.unlink(file_handle.name)
-        filled_xyz.close()
-        os.unlink(filled_xyz.name)
+    structures = [
+        (comp, n, fill_arg, orientation_line)
+        for comp, n, orientation_line in zip(compound, n_compounds, orientation)
+    ]
+    filled = _pack(
+        structures,
+        overlap=overlap,
+        seed=seed,
+        packmol_args=packmol_args,
+        pbc_arg=pbc_arg,
+        periodicity=periodicity,
+        temp_file=temp_file,
+        packmol_file=packmol_file,
+        update_port_locations=update_port_locations,
+        decimals=decimals,
+    )
+    filled.box = box
     return filled
 
 
@@ -514,56 +474,33 @@ def fill_region(
             container.append(bound)
     container = [_validate_box(bounding) for bounding in container]
 
-    # Build the input file and call packmol.
-    filled_xyz = _new_xyz_file()
+    structures = []
+    for comp, m_compounds, orientation_line, items_n in zip(
+        compound, n_compounds, orientation, container
+    ):
+        # TODO how to handle these mins and maxs of this system
+        # box should not have any idea of mins and maxs
+        my_min = items_n[1]
+        my_max = items_n[2]
+        reg_mins = np.asarray(my_min) * 10.0
+        reg_maxs = np.asarray(my_max) * 10.0
 
-    # List to hold file handles for the temporary compounds
-    compound_xyz_list = []
-    try:
-        input_text = _packmol_header(overlap, filled_xyz.name, seed, packmol_args)
-        for comp, m_compounds, orientation_line, items_n in zip(
-            compound, n_compounds, orientation, container
-        ):
-            m_compounds = int(m_compounds)
-
-            compound_xyz = _new_xyz_file()
-            compound_xyz_list.append(compound_xyz)
-
-            comp.save(compound_xyz.name, overwrite=True)
-            # TODO how to handle these mins and maxs of this system
-            # box should not have any idea of mins and maxs
-            my_min = items_n[1]
-            my_max = items_n[2]
-            reg_mins = np.asarray(my_min) * 10.0
-            reg_maxs = np.asarray(my_max) * 10.0
-
-            reg_maxs -= edge * 10  # Apply edge buffer
-            box_arg = list(reg_mins) + list(reg_maxs)
-            fill_arg = "inside box {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}".format(
-                *box_arg
-            )
-            input_text += PACKMOL_BOX.format(
-                compound_xyz.name,
-                m_compounds,
-                fill_arg,
-                orientation_line,
-            )
-
-        _run_packmol(input_text, filled_xyz, temp_file, packmol_file)
-
-        # Create the topology and update the coordinates.
-        filled = Compound()
-        filled = _create_topology(filled, compound, n_compounds)
-        filled.update_coordinates(
-            filled_xyz.name, update_port_locations=update_port_locations
+        reg_maxs -= edge * 10  # Apply edge buffer
+        box_arg = list(reg_mins) + list(reg_maxs)
+        fill_arg = "inside box {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}".format(
+            *box_arg
         )
-    finally:
-        for file_handle in compound_xyz_list:
-            file_handle.close()
-            os.unlink(file_handle.name)
-        filled_xyz.close()
-        os.unlink(filled_xyz.name)
-    return filled
+        structures.append((comp, m_compounds, fill_arg, orientation_line))
+
+    return _pack(
+        structures,
+        overlap=overlap,
+        seed=seed,
+        packmol_args=packmol_args,
+        temp_file=temp_file,
+        packmol_file=packmol_file,
+        update_port_locations=update_port_locations,
+    )
 
 
 def fill_sphere(
@@ -722,46 +659,20 @@ def fill_sphere(
     sphere = np.multiply(sphere, 10)
     radius *= 10
 
-    # Build the input file for each compound and call packmol.
-    filled_xyz = _new_xyz_file()
-
-    # List to hold file handles for the temporary compounds
-    compound_xyz_list = []
-    try:
-        input_text = _packmol_header(overlap, filled_xyz.name, seed, packmol_args)
-        for comp, m_compounds, orientation_line in zip(
-            compound, n_compounds, orientation
-        ):
-            m_compounds = int(m_compounds)
-
-            compound_xyz = _new_xyz_file()
-            compound_xyz_list.append(compound_xyz)
-
-            comp.save(compound_xyz.name, overwrite=True)
-            input_text += PACKMOL_SPHERE.format(
-                compound_xyz.name,
-                m_compounds,
-                sphere[0],
-                sphere[1],
-                sphere[2],
-                radius,
-                orientation_line,
-            )
-        _run_packmol(input_text, filled_xyz, temp_file, packmol_file)
-
-        # Create the topology and update the coordinates.
-        filled = Compound()
-        filled = _create_topology(filled, compound, n_compounds)
-        filled.update_coordinates(
-            filled_xyz.name, update_port_locations=update_port_locations
-        )
-    finally:
-        for file_handle in compound_xyz_list:
-            file_handle.close()
-            os.unlink(file_handle.name)
-        filled_xyz.close()
-        os.unlink(filled_xyz.name)
-    return filled
+    fill_arg = "inside sphere {:.3f} {:.3f} {:.3f} {:.3f}".format(*sphere[:3], radius)
+    structures = [
+        (comp, n, fill_arg, orientation_line)
+        for comp, n, orientation_line in zip(compound, n_compounds, orientation)
+    ]
+    return _pack(
+        structures,
+        overlap=overlap,
+        seed=seed,
+        packmol_args=packmol_args,
+        temp_file=temp_file,
+        packmol_file=packmol_file,
+        update_port_locations=update_port_locations,
+    )
 
 
 def solvate(
@@ -896,59 +807,103 @@ def solvate(
     box_mins = np.add(box_mins, edge * 10)
     box_arg = list(box_mins) + list(box_maxs)
 
-    # Build the input file for each compound and call packmol.
-    solvated_xyz = _new_xyz_file()
-    solute_xyz = _new_xyz_file()
-
-    # generate list of temp files for the solvents
-    solvent_xyz_list = []
-    try:
-        if use_pbc:
-            pbc_arg = "pbc {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}".format(*box_arg)
-            fill_arg = ""
-            periodicity = (True, True, True)
-        else:
-            fill_arg = "inside box {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}".format(
-                *box_arg
-            )
-            pbc_arg = ""
-            periodicity = (False, False, False)
-        solute.save(solute_xyz.name, overwrite=True)
-        input_text = _packmol_header(
-            overlap, solvated_xyz.name, seed, packmol_args, pbc_arg
-        ) + PACKMOL_SOLUTE.format(solute_xyz.name, *center_solute.tolist())
-
-        for solv, m_solvent, orientation_line in zip(solvent, n_solvent, orientation):
-            m_solvent = int(m_solvent)
-            solvent_xyz = _new_xyz_file()
-            solvent_xyz_list.append(solvent_xyz)
-
-            solv.save(solvent_xyz.name, overwrite=True)
-            input_text += PACKMOL_BOX.format(
-                solvent_xyz.name,
-                m_solvent,
-                fill_arg,
-                orientation_line,
-            )
-        _run_packmol(input_text, solvated_xyz, temp_file, packmol_file)
-
-        # Create the topology and update the coordinates.
-        solvated = Compound(periodicity=periodicity)
-        solvated.add(clone(solute))
-        solvated = _create_topology(solvated, solvent, n_solvent)
-        solvated.update_coordinates(
-            solvated_xyz.name, update_port_locations=update_port_locations
+    if use_pbc:
+        pbc_arg = "pbc {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}".format(*box_arg)
+        fill_arg = ""
+        periodicity = (True, True, True)
+    else:
+        fill_arg = "inside box {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}".format(
+            *box_arg
         )
+        pbc_arg = ""
+        periodicity = (False, False, False)
 
+    solute_arg = "center\n    fixed {:.3f} {:.3f} {:.3f} 0. 0. 0.".format(
+        *center_solute.tolist()
+    )
+    structures = [(solute, 1, solute_arg, "")] + [
+        (solv, n, fill_arg, orientation_line)
+        for solv, n, orientation_line in zip(solvent, n_solvent, orientation)
+    ]
+    return _pack(
+        structures,
+        overlap=overlap,
+        seed=seed,
+        packmol_args=packmol_args,
+        pbc_arg=pbc_arg,
+        periodicity=periodicity,
+        temp_file=temp_file,
+        packmol_file=packmol_file,
+        update_port_locations=update_port_locations,
+    )
+
+
+def _pack(
+    structures,
+    overlap,
+    seed,
+    packmol_args,
+    temp_file,
+    packmol_file,
+    update_port_locations,
+    pbc_arg="",
+    periodicity=(False, False, False),
+    decimals=3,
+):
+    """Run PACKMOL on `structures` and return the packed Compound.
+
+    Parameters
+    ----------
+    structures : list of (mb.Compound, int, str, str)
+        For each structure: the compound, the number of copies to pack, its
+        PACKMOL placement constraint, and its PACKMOL orientation line.
+    overlap : float, units nm
+    seed : int
+    packmol_args : dict or None
+    temp_file : str or None
+        File name to copy the raw PACKMOL output to.
+    packmol_file : str or None
+        File name to save the PACKMOL input file to.
+    update_port_locations : bool
+    pbc_arg : str, default=""
+        PACKMOL `pbc` line, or empty for no periodic boundaries.
+    periodicity : tuple of bool, default=(False, False, False)
+        Periodicity of the returned Compound.
+    decimals : int, default=3
+        Decimals of the coordinates written for each structure.
+
+    Returns
+    -------
+    filled : mb.Compound
+        Contains the copies of each structure, in the order given.
+    """
+    filled_xyz = _new_xyz_file()
+    structure_xyz = []
+    try:
+        input_text = _packmol_header(
+            overlap, filled_xyz.name, seed, packmol_args, pbc_arg
+        )
+        for comp, n, constraint, orientation_line in structures:
+            comp_xyz = _new_xyz_file()
+            structure_xyz.append(comp_xyz)
+            comp.save(comp_xyz.name, decimals=decimals, overwrite=True)
+            input_text += PACKMOL_STRUCTURE.format(
+                comp_xyz.name, int(n), constraint, orientation_line
+            )
+        _run_packmol(input_text, filled_xyz, temp_file, packmol_file)
+
+        filled = Compound(periodicity=periodicity)
+        filled = _create_topology(
+            filled, [s[0] for s in structures], [int(s[1]) for s in structures]
+        )
+        filled.update_coordinates(
+            filled_xyz.name, update_port_locations=update_port_locations
+        )
     finally:
-        for file_handle in solvent_xyz_list:
+        for file_handle in structure_xyz + [filled_xyz]:
             file_handle.close()
             os.unlink(file_handle.name)
-        solvated_xyz.close()
-        solute_xyz.close()
-        os.unlink(solvated_xyz.name)
-        os.unlink(solute_xyz.name)
-    return solvated
+    return filled
 
 
 def _normalize_compounds(compound, n_compounds, fix_orientation, free_rotations):
