@@ -1310,7 +1310,6 @@ class TestCompound(BaseTest):
         assert p3ht1.n_particles == 33
         assert p3ht1.n_bonds == 33
 
-    @pytest.mark.skipif(not has_openbabel, reason="Open Bable package not installed")
     def test_to_smiles(self, ethane, benzene):
         # Test predefined molecule
         eth_smiles = "CC"
@@ -1323,6 +1322,19 @@ class TestCompound(BaseTest):
         for smiles in ["CCO", "CC(O)O", "Cc1ccccc1"]:
             compound = mb.load(smiles, smiles=True)
             assert compound.to_smiles() == smiles
+
+        aspirin = "CC(=O)Oc1ccccc1C(=O)O"
+        assert mb.load(aspirin, smiles=True).to_smiles() == aspirin
+
+    def test_to_smiles_charged(self):
+        acetate = mb.load("CC(=O)[O-]", smiles=True)
+        for bond in acetate.bonds():
+            acetate.bond_graph.edges[bond]["bond_order"] = 0.0
+        assert acetate.to_smiles() == "CC(=O)[O-]"
+
+    def test_to_smiles_invalid_backend(self, ethane):
+        with pytest.raises(NotImplementedError):
+            ethane.to_smiles(backend="foo")
 
     @pytest.mark.parametrize("extension", [(".xyz"), (".pdb"), (".mol2"), (".gro")])
     def test_update_coordinates(self, ethane, extension):
@@ -2342,17 +2354,15 @@ class TestCompound(BaseTest):
         assert (np.diff(np.vstack(pos).reshape(len(pos), -1), axis=0) == 0).all()
 
     @pytest.mark.skipif(not has_openbabel, reason="Pybel is not installed")
-    def test_get_smiles(self):
+    def test_to_smiles_pybel(self):
         test_strings = ["CCO", "CCCCCCCC", "c1ccccc1", "CC(=O)Oc1ccccc1C(=O)O"]
         for test_string in test_strings:
             my_cmp = mb.load(test_string, smiles=True, backend="pybel")
+            smiles = my_cmp.to_smiles(backend="pybel")
             if test_string == "CC(=O)Oc1ccccc1C(=O)O":
-                try:
-                    assert my_cmp.get_smiles() == test_string
-                except AssertionError:
-                    assert my_cmp.get_smiles() == "CC(=O)OC1=C([CH][CH][CH][CH]1)C(=O)O"
+                assert smiles in (test_string, "CC(=O)OC1=C([CH][CH][CH][CH]1)C(=O)O")
             else:
-                assert my_cmp.get_smiles() == test_string
+                assert smiles == test_string
 
     @pytest.mark.skipif(not has_openbabel, reason="Pybel is not installed")
     def test_sdf(self, methane):

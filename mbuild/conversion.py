@@ -1900,21 +1900,39 @@ def to_rdkit(compound, embed=False):
     return temp_mol
 
 
-def to_smiles(compound, backend="pybel"):
+def to_smiles(compound, backend="rdkit"):
     """Create a SMILES string from an mbuild compound.
 
     Parameters
     ----------
     compound : mb.Compound.
         The mbuild compound to be converted.
-    backend : str, optional, default="pybel"
-        Backend used to do the conversion.
+    backend : str, optional, default="rdkit"
+        Backend used to do the conversion, either "rdkit" or "pybel". With
+        "rdkit", unspecified bond orders are perceived from connectivity and
+        the particles' formal charges. With "pybel", all bond orders are
+        perceived by OpenBabel.
 
     Return
     ------
     smiles_string : str
     """
-    if backend == "pybel":
+    if backend == "rdkit":
+        from rdkit import Chem
+        from rdkit.Chem import rdDetermineBonds
+
+        mol = to_rdkit(compound)
+        if any(
+            bond.GetBondType() == Chem.BondType.UNSPECIFIED for bond in mol.GetBonds()
+        ):
+            for bond in mol.GetBonds():
+                bond.SetBondType(Chem.BondType.SINGLE)
+            charge = sum(p.formal_charge or 0 for p in compound.particles())
+            mol = mol.GetMol()
+            rdDetermineBonds.DetermineBondOrders(mol, charge=charge)
+        Chem.SanitizeMol(mol)
+        return Chem.MolToSmiles(Chem.RemoveHs(mol))
+    elif backend == "pybel":
         mol = to_pybel(compound)
 
         logger.info(
