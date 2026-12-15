@@ -8,7 +8,7 @@ import numpy as np
 
 from mbuild import Box, Compound, Port, clone
 from mbuild.exceptions import MBuildError
-from mbuild.periodic_kdtree import PeriodicKDTree
+from mbuild.utils.io import import_
 
 
 class TiledCompound(Compound):
@@ -54,6 +54,11 @@ class TiledCompound(Compound):
             self._hoist_ports(tile)
             return  # Don't waste time copying and checking bonds.
 
+        if not np.allclose(tile.box.angles, 90.0):
+            raise NotImplementedError(
+                "Tiling is only implemented for orthorhombic boxes."
+            )
+
         # For every tile, assign temporary ID's to particles which are internal
         # to that tile. E.g., when replicating a tile with 1800 particles, every
         # tile will contain particles with ID's from 0-1799. These ID's are used
@@ -88,9 +93,12 @@ class TiledCompound(Compound):
             if np.linalg.norm(particle1.pos - particle2.pos) > dist_thresh:
                 periodic_bonds.add((particle1.index, particle2.index))
 
-        # Build a periodic kdtree of all particle positions.
-        self.particle_kdtree = PeriodicKDTree.from_compound(self, leafsize=10)
+        freud = import_("freud")
+        positions, freud_box = self.to_freud()
+        self._neighbor_query = freud.locality.AABBQuery(freud_box, positions)
+        self._freud_positions = positions
         all_particles = np.asarray(list(self.particles(include_ports=False)))
+        self._particle_rows = {p: i for i, p in enumerate(all_particles)}
 
         # Store bonds to remove/add since we'll be iterating over all bonds.
         bonds_to_remove = set()
@@ -129,7 +137,7 @@ class TiledCompound(Compound):
         # Clean up temporary data.
         for particle in self._particles(include_ports=True):
             particle.index = None
-        del self.particle_kdtree
+        del self._neighbor_query, self._freud_positions, self._particle_rows
 
     def _add_tile(self, new_tile, ijk):
         """Add a tile with a label indicating its tiling position."""
@@ -146,7 +154,11 @@ class TiledCompound(Compound):
     def _find_particle_image(self, query, match, all_particles, **kwargs):
         """Find particle with the same index as match in a neighboring tile."""
         k = kwargs.get("k", 10)
-        _, idxs = self.particle_kdtree.query(query.pos, k=k)
+        query_point = self._freud_positions[self._particle_rows[query]]
+        nlist = self._neighbor_query.query(
+            query_point[np.newaxis, :], {"num_neighbors": k}
+        ).toNeighborList()
+        idxs = nlist.point_indices
 
         neighbors = all_particles[idxs]
 
