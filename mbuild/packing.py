@@ -242,34 +242,29 @@ def fill_box(
             f"specified. {arg_count} were given."
         )
 
-    if box is not None:
-        (box, my_mins, my_maxs) = _validate_box(box)
     compound, n_compounds, orientation = _normalize_compounds(
         compound, n_compounds, fix_orientation, free_rotations
     )
 
-    if density is not None:
+    if box is None:
         total_mass = _validate_mass(compound, n_compounds)
-        if box is None and n_compounds is not None:
-            # Conversion from (amu/(kg/m^3))**(1/3) to nm
-            L = (total_mass / density) ** (1 / 3) * 1.1841763
-            if aspect_ratio is None:
-                (box, my_mins, my_maxs) = _validate_box(
-                    Box(lengths=[L, L, L], angles=[90.0, 90.0, 90.0])
-                )
-            else:
-                L *= np.prod(aspect_ratio) ** (-1 / 3)
-                (box, my_mins, my_maxs) = _validate_box(
-                    [val * L for val in aspect_ratio]
-                )
-        if n_compounds is None and box is not None:
-            n_compounds = _n_compounds_from_density(
-                compound,
-                density,
-                np.prod(np.asarray(box.lengths)),
-                compound_ratio,
-                total_mass,
-            )
+        # Conversion from (amu/(kg/m^3))**(1/3) to nm
+        L = (total_mass / density) ** (1 / 3) * 1.1841763
+        if aspect_ratio is None:
+            box = Box(lengths=[L, L, L], angles=[90.0, 90.0, 90.0])
+        else:
+            L *= np.prod(aspect_ratio) ** (-1 / 3)
+            box = [val * L for val in aspect_ratio]
+    box, my_mins, my_maxs = _validate_box(box)
+
+    if n_compounds is None:
+        n_compounds = _n_compounds_from_density(
+            compound,
+            density,
+            np.prod(np.asarray(box.lengths)),
+            compound_ratio,
+            _validate_mass(compound, n_compounds),
+        )
 
     fill_arg, pbc_arg, periodicity = _box_constraint(my_mins, my_maxs, edge, use_pbc)
 
