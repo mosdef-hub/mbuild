@@ -15,7 +15,6 @@ from mbuild.utils.io import (
     get_fn,
     has_coxeter,
     has_foyer,
-    has_freud,
     has_hoomd,
     has_intermol,
     has_mdtraj,
@@ -809,38 +808,66 @@ class TestCompound(BaseTest):
         ch3.generate_bonds("H", "H", dmin=0.01, dmax=2.0)
         assert ch3.n_bonds == 3 + 3
 
-    @pytest.mark.skipif(not has_freud, reason="Freud not installed.")
-    def test_freud_generated_bonds_periodicity(self, ch3):
+    def test_generate_bonds_no_box_unchanged(self, ch3):
+        assert ch3.box is None
+        ch3.generate_bonds("H", "H", dmin=0.01, dmax=0.2)
+        assert ch3.n_bonds == 3 + 3
+        assert ch3.box is None
+
+    def test_generate_bonds_periodicity(self, ch3):
         bounding_box = ch3.get_boundingbox()
 
         ch3_clone = mb.clone(ch3)
         ch3_clone.box = mb.Box(lengths=[max(bounding_box.lengths) + 1] * 3)
         ch3_clone.periodicity = (True, True, True)
-        ch3_clone.freud_generate_bonds("H", "H", dmin=0.01, dmax=0.2)
+        ch3_clone.generate_bonds("H", "H", dmin=0.01, dmax=0.2)
         assert ch3_clone.n_bonds == 3 + 3
 
         ch3_clone2 = mb.clone(ch3)
         ch3_clone2.box = mb.Box(lengths=[max(bounding_box.lengths) + 1] * 3)
         ch3_clone2.periodicity = (True, True, False)
-        ch3_clone2.freud_generate_bonds("H", "H", dmin=0.01, dmax=0.2)
+        ch3_clone2.generate_bonds("H", "H", dmin=0.01, dmax=0.2)
         assert ch3_clone2.n_bonds == 3 + 3
 
-    @pytest.mark.skipif(not has_freud, reason="Freud not installed.")
-    def test_freud_generate_bonds(self, ch3):
-        bounding_box = ch3.get_boundingbox()
-        ch3.box = mb.Box(lengths=[max(bounding_box.lengths) + 1] * 3)
-        ch3.freud_generate_bonds("H", "H", dmin=0.01, dmax=0.2)
+    def test_generate_bonds_across_boundary(self):
+        system = mb.Compound()
+        system.add(mb.Compound(name="C", element="C", pos=[0.05, 0.5, 0.5]))
+        system.add(mb.Compound(name="C", element="C", pos=[0.95, 0.5, 0.5]))
+        system.box = mb.Box([1, 1, 1])
+        system.periodicity = (True, True, True)
+        system.generate_bonds("C", "C", dmin=0.0, dmax=0.15)
+        assert system.n_bonds == 1
+
+        system.periodicity = (False, False, False)
+        system.remove_bond(next(iter(system.bonds())))
+        system.generate_bonds("C", "C", dmin=0.0, dmax=0.15)
+        assert system.n_bonds == 0
+
+    def test_generate_bonds_more_than_20_neighbors(self):
+        center = mb.Compound(name="A", element="C", pos=[0.0, 0.0, 0.0])
+        system = mb.Compound([center])
+        for x, y, z in np.random.default_rng(0).uniform(-0.1, 0.1, (30, 3)):
+            system.add(mb.Compound(name="B", element="H", pos=[x, y, z]))
+        system.generate_bonds("A", "B", dmin=0.0, dmax=0.2)
+        assert system.n_bonds == 30
+
+    def test_generate_bonds_triclinic(self, ch3):
+        ch3.box = mb.Box(lengths=[2.0, 2.0, 2.0], angles=[90.0, 90.0, 120.0])
+        ch3.periodicity = (True, True, True)
+        ch3.generate_bonds("H", "H", dmin=0.01, dmax=0.2)
         assert ch3.n_bonds == 3 + 3
 
-    @pytest.mark.skipif(not has_freud, reason="Freud not installed.")
-    def test_freud_generate_bonds_expected(self, ch3):
+    def test_generate_bonds_expected(self, ch3):
         bounding_box = ch3.get_boundingbox()
         ch3.box = mb.Box(lengths=[max(bounding_box.lengths) + 1] * 3)
-        ch3.freud_generate_bonds("H", "H", dmin=0.01, dmax=0.1)
+        ch3.generate_bonds("H", "H", dmin=0.01, dmax=0.1)
         assert ch3.n_bonds == 3
 
-    @pytest.mark.skipif(not has_freud, reason="Freud not installed.")
-    def test_freud_generate_bonds_mixed(self):
+    def test_generate_bonds_missing_name(self, ch3):
+        ch3.generate_bonds("H", "N", dmin=0.0, dmax=1.0)
+        assert ch3.n_bonds == 3
+
+    def test_generate_bonds_mixed(self):
         carbon_atom = mb.Compound(name="C", element="C")
 
         grid_pattern = mb.Grid3DPattern(2, 2, 2)
@@ -854,7 +881,7 @@ class TestCompound(BaseTest):
                 child.name = "O"
                 child.element = "O"
 
-        co_system.freud_generate_bonds(name_a="C", name_b="O", dmin=0.0, dmax=0.16)
+        co_system.generate_bonds(name_a="C", name_b="O", dmin=0.0, dmax=0.16)
         assert co_system.n_bonds == 4
 
     def test_remove_from_box(self, ethane):

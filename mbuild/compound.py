@@ -1374,43 +1374,8 @@ class Compound:
     def generate_bonds(self, name_a, name_b, dmin, dmax):
         """Add Bonds between all pairs of types a/b within [dmin, dmax].
 
-        Parameters
-        ----------
-        name_a : str
-            The name of one of the Particles to be in each bond
-        name_b : str
-            The name of the other Particle to be in each bond
-        dmin : float
-            The minimum distance (in nm) between Particles for considering a bond
-        dmax : float
-            The maximum distance (in nm) between Particles for considering a bond
-        """
-        if self.box is None:
-            self.box = self.get_boundingbox()
-        particle_kdtree = PeriodicKDTree.from_compound(compound=self, leafsize=10)
-        particle_array = np.array(list(self.particles()))
-        added_bonds = []
-        for p1 in self.particles_by_name(name_a):
-            nearest = self.particles_in_range(
-                p1,
-                dmax,
-                max_particles=20,
-                particle_kdtree=particle_kdtree,
-                particle_array=particle_array,
-            )
-            for p2 in nearest:
-                if p2 == p1:
-                    continue
-                bond_tuple = (p1, p2) if id(p1) < id(p2) else (p2, p1)
-                if bond_tuple in added_bonds:
-                    continue
-                min_dist = self.min_periodic_distance(p2.pos, p1.pos)
-                if (p2.name == name_b) and (dmin <= min_dist <= dmax):
-                    self.add_bond((p1, p2))
-                    added_bonds.append(bond_tuple)
-
-    def freud_generate_bonds(self, name_a, name_b, dmin, dmax):
-        """Add Bonds between all pairs of types a/b within [dmin, dmax].
+        Distances respect ``self.periodicity``. If the compound has no box,
+        its bounding box is used for the search; ``self.box`` is not modified.
 
         Parameters
         ----------
@@ -1425,38 +1390,32 @@ class Compound:
         """
         freud = import_("freud")
         moved_positions, freud_box = self.to_freud()
-        a_indices = []
-        b_indices = []
-        for i, part in enumerate(self.particles()):
-            if part.name == name_a:
-                a_indices.append(i)
-            if part.name == name_b:
-                b_indices.append(i)
-        # If we are looking to create bonds between the same species
-        # then the indices added to a_indices and b_indices will be identical.
-        # In this case we need to make sure that we don't try to bond a particle
-        # to itself  (i.e., excluded_ii = True).
-        # If we are looking for bonds between two different species,
-        # the indices we find for a and b will be distinct, with no overlap.
-        # However, the way the code is structured, we don't actually pass
-        # freud the indices, but rather a list of particle positions associated with each set of indices.
-        # As such, the indices that freud sees will be (0, len(a_indices)) and (0, len(b_indices)), even though
-        # they represent different actually particles. Thus, to get the right behavior we
-        # must not exclude particles with the same index, and thus exclude_ii = False.
-        if name_a == name_b:
-            exclude_ii = True
-        else:
-            exclude_ii = False
+        # freud requires r_max < L/2; non-periodic dimensions must also be wide
+        # enough that no periodic image falls within dmax.
+        nonperiodic = ~np.array(self.periodicity)
+        if nonperiodic.any():
+            min_lengths = np.ptp(moved_positions, axis=0) + 2 * dmax + 0.1
+            lengths = np.array(freud_box.L)
+            lengths[nonperiodic] = np.maximum(
+                lengths[nonperiodic], min_lengths[nonperiodic]
+            )
+            freud_box.L = lengths
+        particles = list(self.particles())
+        a_indices = [i for i, part in enumerate(particles) if part.name == name_a]
+        b_indices = [i for i, part in enumerate(particles) if part.name == name_b]
+        if not a_indices or not b_indices:
+            return
+        # freud indexes the query and point sets separately, so i == j is a
+        # self-pair only when both sets are the same particles.
+        exclude_ii = name_a == name_b
         aq = freud.locality.AABBQuery(freud_box, moved_positions[b_indices])
-
         nlist = aq.query(
             moved_positions[a_indices],
             {"r_min": dmin, "r_max": dmax, "exclude_ii": exclude_ii},
         ).toNeighborList()
 
-        part_list = [part for part in self.particles(include_ports=False)]
         for i, j in nlist[:]:
-            self.add_bond((part_list[a_indices[i]], part_list[b_indices[j]]))
+            self.add_bond((particles[a_indices[i]], particles[b_indices[j]]))
 
     def remove_bond(self, particle_pair):
         """Delete a bond between a pair of Particles.
