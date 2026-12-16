@@ -5,7 +5,7 @@ import random
 
 import numpy as np
 
-from mbuild import Compound, Port
+from mbuild import Box, Compound, Port
 from mbuild.lib.recipes.tiled_compound import TiledCompound
 
 
@@ -77,6 +77,11 @@ class SilicaInterface(Compound):
                 interface_particle = Compound(name=particle.name, pos=particle.pos)
                 interface.add(interface_particle, particle.name + f"_{i}")
         self.add(interface, inherit_box=True, inherit_periodicity=True)
+        z_extent = self.get_boundingbox().lengths[2]
+        self.box = Box(
+            lengths=[bulk.box.lengths[0], bulk.box.lengths[1], z_extent],
+            angles=bulk.box.angles,
+        )
 
     def _strip_stray_atoms(self):
         """Remove stray atoms and surface pieces."""

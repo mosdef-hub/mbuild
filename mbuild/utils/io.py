@@ -266,7 +266,6 @@ _OPTIONAL_MODULES = {
     "has_gmso": "gmso",
     "has_gsd": "gsd",
     "has_hoomd": "hoomd",
-    "has_intermol": "intermol",
     "has_mdtraj": "mdtraj",
     "has_networkx": "networkx",
     "has_openbabel": "openbabel.openbabel",
