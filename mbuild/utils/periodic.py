@@ -27,11 +27,6 @@ def periodic_axes(box_lengths, pbc=None):
     return mask
 
 
-def _float_copy(array):
-    array = np.asarray(array)
-    return array.astype(np.result_type(array.dtype, np.float32), copy=True)
-
-
 def minimum_image(delta, box_lengths, pbc=None):
     """Apply the minimum-image convention to displacement vectors.
 
@@ -99,3 +94,8 @@ def wrap(xyz, box_lengths, mins=0.0, pbc=None):
         wrapped = np.where(wrapped >= lo + lengths, lo, wrapped)
         xyz[..., mask] = wrapped
     return xyz
+
+
+def _float_copy(array):
+    array = np.asarray(array)
+    return array.astype(np.result_type(array.dtype, np.float32), copy=True)

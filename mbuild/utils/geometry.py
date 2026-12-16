@@ -112,12 +112,10 @@ def wrap_coords(xyz, box, mins=None):
     xyz : numpy.array, shape=(N,3),
         Coordinates
     box : numpy.array or list or mb.Box
-        Array or list should have shape (3,) corresponding to box lengths.
-        If array or list is passed, box is assumed to be positive octant
-        If mb.box is passed, box can be arbitrarily centered
+        Box lengths, shape (3,), or an mb.Box.
     mins : array-like, shape=(3,), optional
-        Lower corner of an mb.Box. Defaults to the origin. Ignored for an
-        array or list box.
+        Lower corner of the box. Defaults to the origin, so coordinates are
+        wrapped into [0, L).
 
     Returns
     -------
@@ -128,13 +126,14 @@ def wrap_coords(xyz, box, mins=None):
     -----
     Currently only supports orthorhombic boxes
     """
-    if not isinstance(box, mb.box.Box):
+    if isinstance(box, mb.box.Box):
+        box_arr = np.asarray(box.lengths)
+    else:
         box_arr = np.asarray(box)
         assert box_arr.shape == (3,)
-        return wrap(xyz, box_arr)
     if mins is None:
         mins = 0.0
-    return wrap(xyz, np.asarray(box.lengths), mins=mins)
+    return wrap(xyz, box_arr, mins=mins)
 
 
 def kabsch(sources, targets):

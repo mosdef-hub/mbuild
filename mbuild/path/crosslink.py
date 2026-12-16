@@ -757,18 +757,9 @@ def _insert_crosslinker(
     -------
     None
     """
-    box_center = box.center
-
     # Wrap final positions into the box one more time as a safety net.
     if any(box.pbc):
-        mask = box.pbc & ~np.isinf(box.box_lengths)
-        if np.any(mask):
-            shifted = (crosslinker_pos - box_center).astype(np.float32)
-            wrapped = box.wrap(shifted)  # TODO: Add a cuboid wrap function
-            # Apply mask to dimensions (axis 1), not particles (axis 0)
-            crosslinker_pos[:, mask] = (wrapped[:, mask] + box_center[mask]).astype(
-                np.float32
-            )
+        crosslinker_pos[:] = box.wrap(crosslinker_pos)
 
     previous_n_nodes = len(path)
     path.add_path(crosslinker, crosslinker_pos)
@@ -983,8 +974,7 @@ def _verify_one_site_bond(
             ):
                 continue
             if any(pbc):
-                shifted = (transformed - box_center).astype(np.float32)
-                newly_transformed = box.wrap(shifted).astype(np.float32) + box_center
+                newly_transformed = box.wrap(transformed).astype(np.float32)
                 nan_mask = ~np.isnan(newly_transformed)
                 transformed[nan_mask] = newly_transformed[nan_mask]
                 connection_pos = transformed[connection_node]
