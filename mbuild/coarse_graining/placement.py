@@ -12,6 +12,7 @@ import numpy as np
 
 from mbuild.utils.geometry import kabsch
 from mbuild.utils.io import import_
+from mbuild.utils.periodic import minimum_image
 
 logger = logging.getLogger(__name__)
 
@@ -106,13 +107,6 @@ def generate_positions(
         for node in atoms:
             positions[node] = group_anchor + local_xyz[rel_index[node]]
     return positions
-
-
-def minimum_image(vector, box_lengths):
-    """Return ``vector`` under the minimum image, or unchanged without a box."""
-    if box_lengths is None:
-        return vector
-    return vector - np.round(vector / box_lengths) * box_lengths
 
 
 def _embedded_fragment_coords(molecule, atoms, rel_index, embed_cache, seed):

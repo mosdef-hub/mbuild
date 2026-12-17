@@ -872,6 +872,35 @@ class TestRandomWalk(BaseTest):
         assert extents[1] < 6 - 0.22 * 2  # y extent
         assert extents[2] < 6 - 0.22 * 2  # z extent
 
+    def test_cylinder_wrap(self):
+        cylinder = CylinderConstraint(
+            radius=1, height=2, center=(0, 0, 1), periodic_height=True
+        )
+        points = np.array([[5.0, -5.0, 2.5], [0.5, 0.5, -0.5]])
+        assert np.allclose(cylinder.wrap(points), [[5.0, -5.0, 0.5], [0.5, 0.5, 1.5]])
+        assert np.allclose(cylinder.wrap(points[0]), [5.0, -5.0, 0.5])
+
+        aperiodic = CylinderConstraint(radius=1, height=2, center=(0, 0, 1))
+        assert np.allclose(aperiodic.wrap(points), points)
+
+    def test_walk_inside_periodic_cylinder(self):
+        path = Path()
+        cylinder = CylinderConstraint(radius=1.5, height=2, periodic_height=True)
+        hard_sphere_random_walk(
+            path=path,
+            termination=Termination([NumSites(60), NumAttempts(1e4)]),
+            bond_length=0.25,
+            radius=0.22,
+            volume_constraint=cylinder,
+            seed=14,
+        )
+        coords = path.coordinates
+        assert len(coords) == 60
+        assert np.all(np.linalg.norm(coords[:, :2], axis=1) <= 1.5)
+        assert np.all((coords[:, 2] >= -1) & (coords[:, 2] < 1))
+        # A bond spanning more than half the height crossed the periodic face.
+        assert np.any(np.abs(np.diff(coords[:, 2])) > 1)
+
     def test_walk_inside_cylinder_excluded_inner_radius(self):
         path = Path()
         cylinder = CylinderConstraint(

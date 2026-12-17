@@ -8,6 +8,7 @@ from mbuild.simulation import (
     ForcesHandler,
     HoomdSimulation,
     OpenMMSimulation,
+    _set_snapshot_positions,
 )
 from mbuild.tests.base_test import BaseTest
 from mbuild.utils.io import get_fn, has_foyer, has_hoomd
@@ -1068,6 +1069,16 @@ class TestHoomdSimulation(BaseTest):
         ]
         assert path
         assert max(bond_lengths) < bond_length + 0.05  # converges to target
+
+    def test_set_snapshot_positions_below_upper_face(self):
+        L = 3.0
+        snap = hoomd.Snapshot()
+        snap.configuration.box = [L, L, L, 0, 0, 0]
+        snap.particles.N = 1
+        _set_snapshot_positions(snap, [[L / 2 - 1e-9, 0.0, 0.0]])
+        pos = snap.particles.position
+        assert np.all(pos >= np.float32(-L / 2))
+        assert np.all(pos < np.float32(L / 2))
 
 
 class TestOpenMMSimulation(BaseTest):

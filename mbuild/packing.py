@@ -451,21 +451,10 @@ def fill_region(
     container = [_validate_box(bounding) for bounding in container]
 
     structures = []
-    for comp, m_compounds, orientation_line, items_n in zip(
+    for comp, m_compounds, orientation_line, (_, reg_min, reg_max) in zip(
         compound, n_compounds, orientation, container
     ):
-        # TODO how to handle these mins and maxs of this system
-        # box should not have any idea of mins and maxs
-        my_min = items_n[1]
-        my_max = items_n[2]
-        reg_mins = np.asarray(my_min) * 10.0
-        reg_maxs = np.asarray(my_max) * 10.0
-
-        reg_maxs -= edge * 10  # Apply edge buffer
-        box_arg = list(reg_mins) + list(reg_maxs)
-        fill_arg = "inside box {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}".format(
-            *box_arg
-        )
+        fill_arg, _, _ = _box_constraint(reg_min, reg_max, edge, use_pbc=False)
         structures.append((comp, m_compounds, fill_arg, orientation_line))
 
     return _pack(
