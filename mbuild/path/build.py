@@ -114,13 +114,6 @@ class Path:
             self.bond_graph = nx.Graph()
             self.beads = np.array([], dtype=BEAD_NAME_DTYPE)
 
-    def __eq__(self, other):
-        return (
-            np.all(self.coordinates == other.coordinates)
-            and np.all(self.beads == other.beads)
-            and nx.is_isomorphic(self.bond_graph, other.bond_graph)
-        )
-
     def __add__(self, other):
         coordinates = np.concat((self.coordinates, other.coordinates))
         beads = np.concat((self.beads, other.beads))
