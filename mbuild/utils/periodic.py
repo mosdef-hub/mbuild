@@ -57,11 +57,12 @@ def minimum_image(delta, box_lengths, pbc=None):
 def nearest_image(reference, point, box_lengths, pbc=None):
     """Return the periodic image of ``point`` closest to ``reference``.
 
-    ``point`` is returned as is when no axis is periodic.
+    ``point`` is returned as an array, unchanged, when no axis is periodic.
     """
+    reference = np.asarray(reference)
+    point = np.asarray(point)
     if box_lengths is None or not periodic_axes(box_lengths, pbc).any():
         return point
-    reference = np.asarray(reference)
     return reference + minimum_image(point - reference, box_lengths, pbc)
 
 
