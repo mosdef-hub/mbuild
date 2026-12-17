@@ -241,7 +241,9 @@ class TestPaths(BaseTest):
         path1 = Path(coordinates=coords)
         path2 = Path(coordinates=coords)
         path3 = path1 + path2
-        assert path3 == path1 + path2
+        assert len(path3) == len(path1) + len(path2)
+        assert path3.bond_graph.number_of_nodes() == len(path3)
+        assert np.array_equal(path3.beads, np.concatenate((path1.beads, path2.beads)))
         assert np.allclose(
             path3.coordinates, np.concatenate((path1.coordinates, path2.coordinates))
         )
