@@ -586,6 +586,19 @@ class TestCrosslinkUtilities(BaseTest):
         neighbors = _find_neighbors(coords, box, origin, r_max=1, r_min=0.5)
         assert len(neighbors) == 0
 
+    def test_insert_crosslinker_wraps_off_center_box(self):
+        from mbuild.path.crosslink import _insert_crosslinker
+
+        path = Path(np.array([[0, 2, 0], [0, 8, 0]], dtype=np.float32))
+        box = CuboidConstraint(10, 10, 10, center=(1, 4, 0), pbc=(True, True, True))
+        crosslinker_pos = np.array([[0, 10, 0]], dtype=np.float32)
+        _insert_crosslinker(
+            path, CrosslinkerGeometry.single_site(), (0, 1), crosslinker_pos, box
+        )
+        assert np.allclose(path.coordinates[-1], [0, 0, 0])
+        assert np.all(path.coordinates >= box.mins)
+        assert np.all(path.coordinates < box.maxs)
+
     def test_verify_direct_bond(self):
         from mbuild.path.crosslink import _verify_direct_bond
 

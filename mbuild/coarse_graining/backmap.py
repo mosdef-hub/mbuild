@@ -20,10 +20,11 @@ import networkx as nx
 import numpy as np
 
 from mbuild.compound import Compound
+from mbuild.utils.periodic import minimum_image
 
 from .convert import _sorted_components, to_cgsmiles_graph
 from .fragments import compound_to_fragment_graph
-from .placement import generate_positions, minimum_image
+from .placement import generate_positions
 
 __all__ = ["backmap", "resolve"]
 

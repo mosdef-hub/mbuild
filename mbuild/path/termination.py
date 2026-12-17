@@ -5,6 +5,7 @@ import time
 import numpy as np
 
 from mbuild.path.path_utils import target_sq_distances
+from mbuild.utils.periodic import minimum_image
 
 
 class Termination:
@@ -127,9 +128,9 @@ class Terminator:
         pbc = self.state.pbc
         if len(walk) < 2 or not np.any(pbc):
             return walk
-        box_lengths = self.state.box_lengths
-        bonds = np.diff(walk.astype(np.float64), axis=0)
-        bonds[:, pbc] -= np.round(bonds[:, pbc] / box_lengths[pbc]) * box_lengths[pbc]
+        bonds = minimum_image(
+            np.diff(walk.astype(np.float64), axis=0), self.state.box_lengths, pbc
+        )
         return np.concatenate((walk[:1], walk[0] + np.cumsum(bonds, axis=0)))
 
 

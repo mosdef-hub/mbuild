@@ -132,6 +132,17 @@ class TestUtils(BaseTest):
         assert (new_xyz[0, :] == np.array([1, 1, 1])).all()
         assert (new_xyz[1, :] == xyz[1, :]).all()
 
+    def test_coord_wrap_box_default_mins(self):
+        xyz = np.array([[3, 3, 1], [1, 1, 0]])
+        box = mb.Box(lengths=[2.0, 2.0, 2.0], angles=[90, 90, 90])
+        new_xyz = wrap_coords(xyz, box)
+        assert np.allclose(new_xyz, [[1, 1, 1], [1, 1, 0]])
+
+    def test_coord_wrap_array_mins(self):
+        xyz = np.array([[1.5, -1.5, 0.5]])
+        new_xyz = wrap_coords(xyz, [2, 2, 2], mins=[-1, -1, -1])
+        assert np.allclose(new_xyz, [[-0.5, 0.5, 0.5]])
+
     def test_has_ipython(self):
         __IPYTHON__ = None  # noqa: F841
         assert run_from_ipython() is False

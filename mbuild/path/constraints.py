@@ -2,6 +2,8 @@ import numpy as np
 from numba import njit
 from scipy.spatial import cKDTree
 
+from mbuild.utils.periodic import wrap
+
 
 class Constraint:
     """
@@ -158,23 +160,16 @@ class CuboidConstraint(Constraint):
 
         Parameters
         ----------
-        points : array-like, shape (N, 3)
+        points : array-like, shape (..., 3)
             The points to wrap.
 
         Returns
         -------
-        np.ndarray, shape (N, 3)
+        np.ndarray, same shape as ``points``
             The wrapped points.
         """
         points = np.asarray(points, dtype=np.float64)
-        wrapped = points.copy()
-        pbc = self.pbc  # shape (3,) use as a bool mask
-        if pbc.any():
-            # Shift to box-local coordinates, apply modulo, shift back
-            wrapped[:, pbc] = (
-                (wrapped[:, pbc] - self.mins[pbc]) % self.box_lengths[pbc]
-            ) + self.mins[pbc]
-        return wrapped
+        return wrap(points, self.box_lengths, mins=self.mins, pbc=self.pbc)
 
 
 class SphereConstraint(Constraint):
@@ -313,6 +308,23 @@ class CylinderConstraint(Constraint):
             buffer=buffer,
             periodic=self.periodic_height,
         )
+
+    def wrap(self, points):
+        """Wrap points along the cylinder axis when ``periodic_height`` is True.
+
+        Parameters
+        ----------
+        points : array-like, shape (..., 3)
+            The points to wrap.
+
+        Returns
+        -------
+        np.ndarray, same shape as ``points``
+            The wrapped points. The radial coordinates are unchanged.
+        """
+        points = np.asarray(points, dtype=np.float64)
+        pbc = (False, False, self.periodic_height)
+        return wrap(points, self.box_lengths, mins=self.mins, pbc=pbc)
 
     def _sample_uniform(self, n_candidates, buffer, rng):
         eff_radius = max(self.radius - buffer, 0.0)
