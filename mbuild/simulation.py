@@ -1279,8 +1279,7 @@ def _set_snapshot_positions(snap, positions):
     follow the previous run.
     """
     L = np.asarray(snap.configuration.box[:3], dtype=float)
-    pos = wrap(np.asarray(positions, dtype=float), L, mins=-L / 2.0)
-    pos = pos.astype(np.float32)
+    pos = wrap(np.asarray(positions, dtype=np.float32), L, mins=-L / 2.0)
     if isinstance(snap.particles.position, np.ndarray):
         snap.particles.position[:] = pos
     else:

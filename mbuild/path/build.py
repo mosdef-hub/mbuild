@@ -35,21 +35,6 @@ from mbuild.utils.periodic import minimum_image, nearest_image
 logger = logging.getLogger(__name__)
 
 
-def _box_periodicity(box):
-    """Return ``(box_lengths, pbc)`` for a ``box`` argument of the Path print methods.
-
-    A ``CuboidConstraint`` uses its own ``pbc`` flags; a ``Box`` or array-like of
-    ``[Lx, Ly, Lz]`` is periodic on every axis. ``None`` gives ``(None, None)``.
-    """
-    if box is None:
-        return None, None
-    if isinstance(box, CuboidConstraint):
-        return box.box_lengths, box.pbc
-    if isinstance(box, Box):
-        return np.asarray(box.lengths, dtype=np.float64), None
-    return np.asarray(box, dtype=np.float64), None
-
-
 class Path:
     """Creates a path from a given set of coordinates and a bond graph.
     This class is designed to be use in mbuild.polymer.Polymer.build_from_path().
@@ -2000,3 +1985,18 @@ def _thread_columns(
 
         coordinates.extend(sites)
     return coordinates
+
+
+def _box_periodicity(box):
+    """Return ``(box_lengths, pbc)`` for a ``box`` argument of the Path print methods.
+
+    A ``CuboidConstraint`` uses its own ``pbc`` flags; a ``Box`` or array-like of
+    ``[Lx, Ly, Lz]`` is periodic on every axis. ``None`` gives ``(None, None)``.
+    """
+    if box is None:
+        return None, None
+    if isinstance(box, CuboidConstraint):
+        return box.box_lengths, box.pbc
+    if isinstance(box, Box):
+        return np.asarray(box.lengths, dtype=np.float64), None
+    return np.asarray(box, dtype=np.float64), None
