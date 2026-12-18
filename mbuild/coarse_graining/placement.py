@@ -37,11 +37,45 @@ def generate_positions(
 
     With ``all_atom=False`` the resolved nodes are finer coarse-grained
     beads rather than atoms. Local geometry then comes only from
-    templates; a fragment without one raises ``ValueError``.
+    templates, and a fragment without one raises ``ValueError``.
 
     With ``box_lengths`` (orthorhombic), the directions toward
     neighboring beads use the minimum image, so fragments bonded across
     a periodic boundary point through it rather than across the box.
+
+    Parameters
+    ----------
+    molecule : networkx.Graph
+        The resolved molecule. Each node is an atom, or a finer bead when
+        ``all_atom`` is False.
+    node_to_beads : dict
+        Maps each node in ``molecule`` to the list of CG beads it came from.
+        The first bead in the list decides which fragment the node is
+        placed with.
+    anchors : dict
+        Maps each node in ``molecule`` to the position (nm) of the CG
+        bead(s) it came from.
+    bead_fragnames : dict
+        Maps each CG bead to its fragment name.
+    templates : dict or None
+        Maps fragment names to template Compounds that supply local geometry.
+    seed : int
+        Random seed for the RDKit embedding.
+    all_atom : bool, default True
+        Whether the nodes of ``molecule`` are atoms.
+    box_lengths : array-like of float, shape (3,), optional
+        Box lengths (nm) for periodic directions. None means non-periodic.
+
+    Returns
+    -------
+    dict
+        Maps each node in ``molecule`` to its position (nm).
+
+    Raises
+    ------
+    ValueError
+        If ``all_atom`` is False and a fragment has no template, or if the
+        RDKit embedding of a fragment fails.
     """
     # Group atoms by primary bead
     bead_to_atoms = {}

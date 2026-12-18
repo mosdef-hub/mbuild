@@ -676,6 +676,7 @@ def _filter_initial_backbones(path, backbone_name, backbone_degree):
 
 
 def _normalize_degree_range(backbone_degree):
+    """Return backbone_degree as (min, max). A single int is treated as (0, int)."""
     if isinstance(backbone_degree, (int, np.integer)):
         return 0, int(backbone_degree)
     min_deg, max_deg = backbone_degree
@@ -1097,6 +1098,10 @@ def _solve_two_bond_positions(p1, p2, r1, r2, tolerance, pbc, box_lengths, n_sam
 
 
 def _connection_bond_ok(position, p1, p2, r1, r2, tolerance, pbc, box_lengths):
+    """Return True if position is within tolerance of r1 from p1 and r2 from p2.
+
+    Distances use the minimum image. tolerance is fractional.
+    """
     d1 = np.linalg.norm(minimum_image(position - p1, box_lengths, pbc))
     d2 = np.linalg.norm(minimum_image(position - p2, box_lengths, pbc))
     return r1 * (1 - tolerance) <= d1 <= r1 * (1 + tolerance) and r2 * (
@@ -1105,6 +1110,7 @@ def _connection_bond_ok(position, p1, p2, r1, r2, tolerance, pbc, box_lengths):
 
 
 def _check_all_overlap(points, existing_points, radius, pbc, box_lengths):
+    """Return True if none of points overlap existing_points within radius."""
     for p in points:
         if not check_path(
             existing_points,

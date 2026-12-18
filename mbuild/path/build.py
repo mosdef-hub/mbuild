@@ -1652,49 +1652,81 @@ def _normalize_initial_point(initial_point):
 class RandomWalkState:
     """Tracks state and configuration for a hard_sphere_random_walk.
 
-    This class encapsulates all the bookkeeping information needed during
-    a random walk, keeping the Path object clean of implementation details.
+    Holds the bookkeeping for a walk so the Path itself stays free of it.
+    It is created by ``hard_sphere_random_walk``, which sets ``termination``
+    and ``bias`` after construction.
+
+    Parameters
+    ----------
+    bond_length : float
+        Fixed bond length (nm) between consecutive sites.
+    radius : float
+        Radius (nm) of sites, used in overlap checks.
+    angles_sampler : AnglesSampler, tuple, dict, np.ndarray, or None
+        How bond angles are sampled. None samples uniformly from pi/2 to pi.
+        A (low, high) tuple samples uniformly. A dict with ``loc`` and
+        ``scale`` samples from a normal distribution, and one with ``low``
+        and ``high`` samples uniformly. A 1D array is a set of angles to
+        choose from, and a 2D array adds a weight for each one. An
+        ``AnglesSampler`` is used as is, but its rng is replaced by ``rng``.
+    bead_name : str or BeadNamer
+        Name or namer for the sites placed by the walk.
+    initial_point : array-like or int, optional
+        Coordinate to start the walk from, or the index of a site in the
+        existing path to start from.
+    previous_count : int, default 0
+        Number of sites already in the path before this walk.
+    connectivity : str, optional
+        How the walk's sites are bonded once placed. See
+        ``Path._connect_edges`` for the options. "link-linear" bonds the
+        first new site to an existing site in the path.
+    include_compound : mbuild.Compound, optional
+        A compound whose particles are included in overlap checks.
+    seed : int, default 42
+        Random seed. Used only when ``rng`` is None.
+    volume_constraint : Constraint, optional
+        Volume the walk must stay inside.
+    termination : Termination, optional
+        Conditions that end the walk.
+    bias : Bias, optional
+        Bias applied to rank candidate sites.
+    tolerance : float, default 1e-5
+        Tolerance (nm) for overlap checks.
+    trial_batch_size : int, default 20
+        Number of trial moves generated per step.
+    chunk_size : int, default 512
+        Number of rows added to the coordinate arrays each time they fill up.
+    rng : numpy.random.Generator, optional
+        Generator used for every random choice in the walk. If None, one is
+        created from ``seed + previous_count``.
 
     Attributes
     ----------
-    bond_length : float
-        Fixed bond length between coordinates
-    radius : float
-        Radius of sites for overlap checking
-    min_angle : float
-        Minimum angle (radians) for selecting next step
-    max_angle : float
-        Maximum angle (radians) for selecting next step
+    angles : AnglesSampler
+        The sampler built from ``angles_sampler``.
     count : int
-        Current number of successfully placed sites
+        Number of sites in the path so far, including sites from earlier walks.
     init_count : int
-        Number of sites at the start of this random walk (from previous path)
+        Number of sites in the path when this walk started.
     attempts : int
-        Total number of attempted moves
-    start_time : float
-        Time when the random walk started (for WallTime terminator)
-    initial_point : np.ndarray, int or None
-        Specified initial coordinate, or the index of the site in an existing
-        path that this walk starts from
+        Total number of attempted moves.
+    start_time : float or None
+        Time the walk started. Used by the WallTime terminator.
     starting_from_site : bool
-        True when initial_point is an index of a site in an existing path
+        True when ``initial_point`` is the index of a site in the existing path.
+    attaches_to_path : bool
+        True when ``connectivity`` is "link-linear".
+    attach_index : int
+        Index of the existing site the walk bonds to, or -1 if it does not
+        attach to the path.
     attach_neighbor_index : int or None
-        The only bonded neighbor of the site a ``link-linear`` walk starts
+        The only bonded neighbor of the site a "link-linear" walk starts
         from, used as the reference for the first bond angle. None when that
         site has no bonded neighbor or more than one.
-    include_compound : mbuild.compound.Compound, default None
-        If an mBuild Compound is given, the random walk with include its coordinates
-        when checking for overlapping sites.
-    seed : int
-        Random seed
-    volume_constraint : Constraint or None
-        Volume constraint for the walk
-    tolerance : float
-        Tolerance for overlap checking
-    trial_batch_size : int
-        Number of trial moves per step
-    chunk_size : int
-        Size of coordinate chunks to allocate
+    pbc : np.ndarray of bool
+        Periodic axes, set by ``hard_sphere_random_walk``.
+    box_lengths : np.ndarray of float
+        Box lengths (nm), set by ``hard_sphere_random_walk``.
     """
 
     def __init__(

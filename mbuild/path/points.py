@@ -305,7 +305,22 @@ def get_initial_point(state, existing_points, beads, check_path, next_step):
 
 
 def generate_trials(state):
-    """Use normal or uniform sampling on angles, isotropic trial vectors."""
+    """Draw a batch of bond angles and random directions for trial moves.
+
+    The outputs are passed to ``next_step`` to build candidate sites.
+
+    Parameters
+    ----------
+    state : RandomWalkState
+        Supplies the angle sampler, rng, and ``trial_batch_size``.
+
+    Returns
+    -------
+    thetas : np.ndarray (trial_batch_size,) of float32
+        Bond angles in radians.
+    r : np.ndarray (trial_batch_size, 3) of float32
+        Random vectors. Only their direction is used.
+    """
     thetas = state.angles.sample(size=state.trial_batch_size).astype(np.float32)
     # Only the direction of r is used; normal sampling is isotropic, giving a
     # uniform azimuth around the chain direction.

@@ -97,6 +97,12 @@ def check_path(
         set by the bond length rather than by ``radius``. Indices at or past
         the end of ``existing_points`` are ignored. The default of an empty
         array checks every point.
+
+    Returns
+    -------
+    bool
+        True if ``new_point`` does not overlap any point in
+        ``existing_points``, False if it does.
     """
     if existing_points is None or existing_points.size == 0:
         return True
@@ -180,10 +186,27 @@ def target_sq_distances(
 
 @njit(cache=True, fastmath=True)
 def local_density(candidate, target_coords, r_cut, pbc=None, box_lengths=None):
-    """Return number of target-type sites within r_cut of candidate.
+    """Return the number of target_coords within r_cut of candidate.
 
     On axes where ``pbc`` is True, distances use the minimum image, which
     requires ``r_cut`` to be less than half of ``box_lengths`` on those axes.
+
+    Parameters
+    ----------
+    candidate : np.ndarray (3,)
+        The point to count around.
+    target_coords : np.ndarray (N, 3)
+        Points to count.
+    r_cut : float
+        Cutoff distance (nm).
+    pbc : np.ndarray (3,) of bool, optional
+        Periodic axes. Defaults to none.
+    box_lengths : np.ndarray (3,) of float, optional
+        Box lengths (nm), used only on periodic axes.
+
+    Returns
+    -------
+    int
     """
     if pbc is None:
         pbc = np.array([False, False, False], dtype=np.bool_)
@@ -205,9 +228,14 @@ def local_density(candidate, target_coords, r_cut, pbc=None, box_lengths=None):
 
 @njit(cache=True, fastmath=True)
 def target_density(candidates, target_coords, r_cut, pbc=None, box_lengths=None):
-    """For a batch of candidate sites, calculate local density of target site-types.
+    """Return ``local_density`` for each row of candidates.
 
-    ``pbc`` and ``box_lengths`` are passed to ``local_density``.
+    The other arguments are passed to ``local_density``.
+
+    Returns
+    -------
+    np.ndarray (M,) of float32
+        Number of target_coords within r_cut of each candidate.
     """
     if pbc is None:
         pbc = np.array([False, False, False], dtype=np.bool_)
@@ -222,7 +250,7 @@ def target_density(candidates, target_coords, r_cut, pbc=None, box_lengths=None)
 
 @njit(cache=True, fastmath=True)
 def norm(vec):
-    """Use in place of np.linalg.norm inside of numba functions."""
+    """Return the Euclidean norm of a 1D vector. For use inside numba functions."""
     s = 0.0
     for i in range(vec.shape[0]):
         s += vec[i] * vec[i]
@@ -231,11 +259,11 @@ def norm(vec):
 
 @njit
 def compute_norms(vec):
-    """Compute norms for multiple vectors."""
+    """Return the norm of each row of vec as an (N, 1) array."""
     n = vec.shape[0]
     r_norm = np.zeros((n, 1))
     for i in range(n):
-        r_norm[i, 0] = norm(vec[i])  # Call your norm function
+        r_norm[i, 0] = norm(vec[i])
     return r_norm
 
 
@@ -277,7 +305,19 @@ def check_angle_range(bond_length, radius, angles_sampler):
     Sites two bonds apart are separated by ``2 * bond_length * sin(theta / 2)``
     for a bond angle theta, and are not excluded from the overlap check. Angles
     below the critical angle place a new site within ``radius`` of the site two
-    bonds back, so those angles are always rejected.
+    bonds back, so those angles are always rejected. A warning is logged if
+    they cover at least 0.5% of the sampled range.
+
+    Parameters
+    ----------
+    bond_length : float
+        Bond length (nm) of the walk.
+    radius : float
+        Site radius (nm) of the walk.
+    angles_sampler : AnglesSampler
+        The walk's angle sampler. Only "uniform" and "choice" samplers have
+        a fixed range to check. For a "normal" sampler only the radius and
+        bond_length check is done.
 
     Raises
     ------

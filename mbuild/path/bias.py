@@ -55,6 +55,7 @@ class Bias:
         self.rng = self.state.rng
 
     def _clean(self):
+        """Drop references to the walk's path, state, and rng after the walk ends."""
         self.path = None
         self.state = None
         self.rng = None
@@ -168,6 +169,7 @@ class TargetCoordinate(Bias):
             self._validate_radii(capture_radius)
 
     def _validate_radii(self, capture_radius):
+        """Raise ValueError unless capture_radius is larger than termination_radius."""
         if capture_radius <= self.termination_radius:
             raise ValueError(
                 f"{capture_radius=} should be larger than "
