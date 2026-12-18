@@ -57,6 +57,26 @@ class Termination:
             i.state = None
 
     def is_met(self, coordinates, names):
+        """Check whether the walk should stop.
+
+        This is called automatically after each step of
+        ``hard_sphere_random_walk``. Returns True if every target terminator is met, or if any safeguard
+        terminator is met. ``self.success`` is set to True only in the first
+        case.
+
+        Parameters
+        ----------
+        coordinates : np.ndarray (N,3)
+            Coordinates of every accepted site in the path, including sites
+            from earlier walks.
+        names : np.ndarray (N,)
+            Names of the sites in ``coordinates``.
+
+        Returns
+        -------
+        bool
+            True if the walk should stop.
+        """
         # Check required criteria first
         if all(i.is_met(coordinates, names) for i in self.is_target):
             self.success = True
@@ -112,7 +132,26 @@ class Terminator:
         self.state = state
 
     def is_met(self, coordinates, names):
-        """Implemented in sub classes of Terminator."""
+        """Check whether this condition has been reached.
+
+        This is called automatically by ``Termination.is_met`` after each
+        step of ``hard_sphere_random_walk``, so there is usually no need to
+        call it directly. Subclasses must implement it and should set ``self._is_met`` when the
+        condition is reached, since ``Termination.summarize`` reports it.
+
+        Parameters
+        ----------
+        coordinates : np.ndarray (N,3)
+            Coordinates of every accepted site in the path, including sites
+            from earlier walks.
+        names : np.ndarray (N,)
+            Names of the sites in ``coordinates``.
+
+        Returns
+        -------
+        bool
+            True if the condition has been reached.
+        """
         raise NotImplementedError
 
     def _walk_coordinates(self, coordinates):
@@ -270,34 +309,6 @@ class WithinCoordinate(Terminator):
             self._is_met = True
             return True
         return False
-
-
-class PairDistance(Terminator):
-    """A terminator that triggers after a successful step is within a cutoff distance to a certain site type.
-
-    Parameters
-    ----------
-    distance : float, required
-        A cutoff distance (nm) from the target sites.
-    pair_type : str or list of str, optional
-        The name of the site type(s) to consider in distance calculations
-    is_target : bool, default True
-        If `True`, this terminator represents a target condition that the walk
-        is attempting to reach. Triggering a target condition indicates
-        successful completion of the walk. If `False`, the terminator represents
-        a safeguard that limits execution (e.g., maximum attempts or wall time);
-        triggering a safeguard causes the walk to stop without being considered
-        successful.
-
-    """
-
-    def __init__(self, distance, pair_type=None, is_target=True):
-        self.distance = float(distance)
-        self.pair_type = pair_type
-        super().__init__(is_target)
-
-    def is_met(self, coordinates, names):
-        raise NotImplementedError
 
 
 class RadiusOfGyration(Terminator):

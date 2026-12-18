@@ -366,7 +366,7 @@ def _fragment_dict(fragments, templates):
         from cgsmiles.resolve import MoleculeResolver
 
         if not isinstance(fragments, str):
-            raise NotImplementedError(
+            raise TypeError(
                 "Forward coarse-graining supports a single all-atom "
                 "fragment string; multi-resolution strings are not "
                 "supported."
@@ -376,7 +376,7 @@ def _fragment_dict(fragments, templates):
             elements, last_all_atom=True
         )
         if len(fragment_dicts) != 1:
-            raise NotImplementedError(
+            raise ValueError(
                 "Forward coarse-graining supports a single all-atom "
                 "fragment string; multi-resolution strings are not "
                 "supported."

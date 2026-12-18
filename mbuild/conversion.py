@@ -191,7 +191,6 @@ def load_object(
         type_dict.update({md.Trajectory: from_trajectory})
 
     # Check if the given object is an mb.Compound
-    # TODO 1.0: What is the use case for this?
     if isinstance(obj, mb.Compound):
         if not compound:
             logger.info("Given object is already an mb.Compound, doing nothing.")

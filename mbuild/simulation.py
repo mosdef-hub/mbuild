@@ -642,6 +642,10 @@ class HoomdSimulation(hoomd.simulation.Simulation):
             return hoomd.filter.All()
 
     def _get_force(self, instance, active_only=False):
+        """Return a force of type instance, searching only active_forces if active_only.
+
+        Raises ValueError if there is none.
+        """
         if active_only:
             iterForcesSet = set(self.active_forces)
         else:
@@ -674,6 +678,10 @@ class HoomdSimulation(hoomd.simulation.Simulation):
         min_steps_adapt,
         min_steps_conv,
     ):
+        """Set a FIRE minimizer with the active forces as the integrator.
+
+        The arguments are passed to ``hoomd.md.minimize.FIRE``. See ``fire``.
+        """
         fire = hoomd.md.minimize.FIRE(
             dt=dt,
             force_tol=force_tol,
@@ -691,20 +699,24 @@ class HoomdSimulation(hoomd.simulation.Simulation):
         self.operations.integrator = fire
 
     def set_integrator(self, dt, method):
-        """Set the integration method used.
+        """Set up an integrator with the currently active forces.
 
-        This is used internally by HoomdSimulation, but
-        it is possible for users to call this directly
-        while passing an instance of ``hoomd.md.methods``
+        ``nvt``, ``box_update``, ``cap_displacement``, and ``fire`` call this
+        or build their own integrator, and clear it when they finish. Call it
+        directly only to set up your own method before calling ``run``.
+
+        Parameters
+        ----------
+        dt : float
+            Integration timestep.
+        method : hoomd.md.methods.Method
+            The integration method, for example
+            ``hoomd.md.methods.ConstantVolume``.
         """
         integrator = hoomd.md.Integrator(dt=dt)
         integrator.forces = self.active_forces
         integrator.methods = [method]
         self.operations.integrator = integrator
-
-    def _update_integrator_forces(self):
-        """Sets which forces are passed to the integrator."""
-        self.operations.integrator.forces = self.active_forces
 
     def _update_snapshot(self):
         """Update the last snapshot and the compound's box stored in memory."""

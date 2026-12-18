@@ -2,10 +2,7 @@
 
 import numpy as np
 
-from mbuild.path.path_utils import target_density as _target_density_cpu
-from mbuild.path.path_utils import (
-    target_sq_distances as _target_sq_distances_cpu,
-)
+from mbuild.path.path_utils import target_density, target_sq_distances
 
 
 class Bias:
@@ -56,16 +53,12 @@ class Bias:
         self.state = state
         # Inherit rng from the path for use in Bias classes
         self.rng = self.state.rng
-        # Decide which path_utils implementations to use based on the path's device.
-        self._target_sq_distances = _target_sq_distances_cpu
-        self._target_density = _target_density_cpu
 
     def _clean(self):
+        """Drop references to the walk's path, state, and rng after the walk ends."""
         self.path = None
         self.state = None
         self.rng = None
-        self._target_sq_distances = None
-        self._target_density = None
 
     def __call__(self, candidates, coordinates, names):
         """Implemented in sub classes of Bias."""
@@ -176,6 +169,7 @@ class TargetCoordinate(Bias):
             self._validate_radii(capture_radius)
 
     def _validate_radii(self, capture_radius):
+        """Raise ValueError unless capture_radius is larger than termination_radius."""
         if capture_radius <= self.termination_radius:
             raise ValueError(
                 f"{capture_radius=} should be larger than "
@@ -200,7 +194,7 @@ class TargetCoordinate(Bias):
         if getattr(self, "state", None) is None:
             distance = np.linalg.norm(self.target_coordinate - current_coordinate)
         else:
-            sq_distance = self._target_sq_distances(
+            sq_distance = target_sq_distances(
                 self.target_coordinate,
                 np.asarray(current_coordinate).reshape(1, 3),
                 self.state.pbc,
@@ -235,7 +229,7 @@ class TargetCoordinate(Bias):
             weight = None
         else:
             weight = self._adaptive_weight(coordinates[-1])
-        sq_distances = self._target_sq_distances(
+        sq_distances = target_sq_distances(
             self.target_coordinate,
             candidates,
             self.state.pbc,
@@ -248,7 +242,16 @@ class TargetCoordinate(Bias):
 
 
 class AvoidCoordinate(Bias):
-    """Bias next-moves so that ones moving further from a specific coordinate are more likely to be accepted."""
+    """Favor next moves that land farther from a coordinate.
+
+    Parameters
+    ----------
+    avoid_coordinate : array-like (3,), required
+        The coordinate to move away from, in units of nm.
+    weight : float, required
+        Bias weight in (0, 1]. 1 ranks candidates by distance alone. Values
+        approaching 0 rank them close to randomly.
+    """
 
     def __init__(self, avoid_coordinate, weight):
         self.avoid_coordinate = np.asarray(avoid_coordinate)
@@ -271,7 +274,7 @@ class AvoidCoordinate(Bias):
         candidates : np.ndarray (N,3)
             Returns the original candidate array, sorted according to the bias.
         """
-        sq_distances = self._target_sq_distances(
+        sq_distances = target_sq_distances(
             self.avoid_coordinate,
             candidates,
             self.state.pbc,
@@ -284,7 +287,22 @@ class AvoidCoordinate(Bias):
 
 
 class TargetType(Bias):
-    """Bias next-moves so that ones increasing local density relative to a site type are more likely to be accepted."""
+    """Favor next moves that land near sites of a given type.
+
+    Each candidate is scored by how many sites named ``target_type`` are
+    within ``r_cut`` of it.
+
+    Parameters
+    ----------
+    target_type : str, required
+        Name of the sites to move toward.
+    weight : float, required
+        Bias weight in (0, 1]. 1 ranks candidates by neighbor count alone.
+        Values approaching 0 rank them close to randomly.
+    r_cut : float, required
+        Distance (nm) within which sites are counted. On periodic axes it must
+        be less than half the box length.
+    """
 
     def __init__(self, target_type, weight, r_cut):
         self.target_type = target_type
@@ -310,7 +328,7 @@ class TargetType(Bias):
         """
         # Only get coordinates of sites where the site name == target type
         target_coords = coordinates[names == self.target_type]
-        densities = self._target_density(
+        densities = target_density(
             candidates=candidates,
             target_coords=target_coords,
             r_cut=self.r_cut,
@@ -324,7 +342,22 @@ class TargetType(Bias):
 
 
 class AvoidType(Bias):
-    """Bias next-moves so that ones decreasing local density relative to a site type are more likely to be accepted."""
+    """Favor next moves that land away from sites of a given type.
+
+    Each candidate is scored by how many sites named ``avoid_type`` are
+    within ``r_cut`` of it, and candidates with fewer are preferred.
+
+    Parameters
+    ----------
+    avoid_type : str, required
+        Name of the sites to move away from.
+    weight : float, required
+        Bias weight in (0, 1]. 1 ranks candidates by neighbor count alone.
+        Values approaching 0 rank them close to randomly.
+    r_cut : float, required
+        Distance (nm) within which sites are counted. On periodic axes it must
+        be less than half the box length.
+    """
 
     def __init__(self, avoid_type, weight, r_cut):
         self.avoid_type = avoid_type
@@ -349,7 +382,7 @@ class AvoidType(Bias):
             Returns the original candidate array, sorted according to the bias.
         """
         target_coords = coordinates[names == self.avoid_type]
-        densities = self._target_density(
+        densities = target_density(
             candidates=candidates,
             target_coords=target_coords,
             r_cut=self.r_cut,
@@ -363,7 +396,17 @@ class AvoidType(Bias):
 
 
 class TargetDirection(Bias):
-    """Bias next-moves so that ones moving along a target direction are more likely to be accepted."""
+    """Favor next moves that point along a direction.
+
+    Parameters
+    ----------
+    direction : array-like (3,), required
+        The direction to move along. It is normalized, so only its
+        orientation matters.
+    weight : float, required
+        Bias weight in (0, 1]. 1 ranks candidates by alignment alone. Values
+        approaching 0 rank them close to randomly.
+    """
 
     def __init__(self, direction, weight):
         direction = np.asarray(direction, dtype=np.float32)
@@ -405,7 +448,16 @@ class TargetDirection(Bias):
 
 
 class AvoidDirection(Bias):
-    """Bias next-moves so that ones not moving along a certain direction are more likely to be accepted."""
+    """Favor next moves that point away from a direction.
+
+    Parameters
+    ----------
+    direction : array-like (3,), required
+        The direction to avoid. Only its orientation matters.
+    weight : float, required
+        Bias weight in (0, 1]. 1 ranks candidates by alignment alone. Values
+        approaching 0 rank them close to randomly.
+    """
 
     def __init__(self, direction, weight):
         self.direction = direction
