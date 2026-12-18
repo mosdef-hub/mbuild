@@ -4,13 +4,30 @@ from mbuild.utils.io import import_
 
 
 class AnglesSampler:
-    """
-    TODO:Allow for passing a specific 2D weighted pre-defined sample, as opposed to a numpy distribution.
-    This would use np.random.choice instead as the sample method.
-    NOTES
-    -----
-    "uniform" distribution should use 'low' and 'high' as kwargs.
-    "normal" distribution should use 'loc' and 'scale' as kwargs.
+    """Sample bond angles for a random walk from a numpy distribution.
+
+    The sampled value is the angle between consecutive bonds, in radians.
+    An angle of pi is a straight chain.
+
+    Parameters
+    ----------
+    distributionStr : str
+        One of "uniform", "normal", or "choice". The name matches the
+        ``numpy.random.Generator`` method used to sample.
+    kwargs : dict
+        Keyword arguments for that method. "uniform" needs ``low`` and
+        ``high``. "normal" needs ``loc`` and ``scale``. "choice" needs ``a``,
+        an array of angles, and takes an optional ``p`` with a weight for
+        each angle.
+    rng : numpy.random.Generator, optional
+        Random number generator. A new default generator is used if None.
+        When the sampler is passed to ``hard_sphere_random_walk``, this is
+        replaced by the walk's generator so results follow the walk's seed.
+
+    Raises
+    ------
+    NotImplementedError
+        If ``distributionStr`` is not one of the supported distributions.
     """
 
     def __init__(self, distributionStr, kwargs, rng=None):
@@ -32,6 +49,18 @@ class AnglesSampler:
         self.kwargs = kwargs
 
     def sample(self, size=None):
+        """Draw angles from the distribution.
+
+        Parameters
+        ----------
+        size : int, optional
+            Number of angles to draw. If None, a single float is returned.
+
+        Returns
+        -------
+        float or np.ndarray
+            The sampled angles in radians.
+        """
         # Resolve against self.rng at call time so the rng can be swapped in.
         return getattr(self.rng, self.distribution)(size=size, **self.kwargs)
 

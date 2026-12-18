@@ -239,82 +239,6 @@ def compute_norms(vec):
     return r_norm
 
 
-@njit(cache=True, fastmath=True)
-def rotate_vector(v, axis, theta):
-    """Rotate vector v around a normalized axis by angle theta using Rodrigues' formula."""
-    c = np.cos(theta)
-    s = np.sin(theta)
-    k = axis
-    k_dot_v = k[0] * v[0] + k[1] * v[1] + k[2] * v[2]
-    cross = np.zeros(3)
-    cross[0] = k[1] * v[2] - k[2] * v[1]
-    cross[1] = k[2] * v[0] - k[0] * v[2]
-    cross[2] = k[0] * v[1] - k[1] * v[0]
-    rotated = np.zeros(3)
-    for i in range(3):
-        rotated[i] = v[i] * c + cross[i] * s + k[i] * k_dot_v * (1 - c)
-    return rotated
-
-
-@njit(cache=True, fastmath=True)
-def find_candidates_within_radius(
-    target_coordinate,
-    candidate_points,
-    radius,
-    pbc=None,
-    box_lengths=None,
-):
-    """
-    Find indices of candidate points within radius of target coordinate.
-
-    Parameters
-    ----------
-    target_coordinate : np.ndarray
-        Single coordinate [x, y, z]
-    candidate_points : np.ndarray
-        Array of coordinates with shape (n, 3)
-    radius : float
-        Search radius
-    pbc : np.ndarray
-        Boolean array indicating periodic boundary conditions for each axis
-    box_lengths : np.ndarray
-        Box lengths for periodic boundary conditions
-
-    Returns
-    -------
-    np.ndarray
-        Boolean mask of points within radius
-    """
-    if pbc is None:
-        pbc = np.array([False, False, False], dtype=np.bool_)
-    if box_lengths is None:
-        box_lengths = np.array([np.inf, np.inf, np.inf], dtype=np.float32)
-    n_points = candidate_points.shape[0]
-    r2_cut = radius * radius
-    within_radius = np.empty(n_points, dtype=np.bool_)
-
-    for i in range(n_points):
-        dx = target_coordinate[0] - candidate_points[i, 0]
-        dy = target_coordinate[1] - candidate_points[i, 1]
-        dz = target_coordinate[2] - candidate_points[i, 2]
-        # Apply PBC per-axis
-        if pbc[0]:
-            dx -= np.round(dx / box_lengths[0]) * box_lengths[0]
-        if pbc[1]:
-            dy -= np.round(dy / box_lengths[1]) * box_lengths[1]
-        if pbc[2]:
-            dz -= np.round(dz / box_lengths[2]) * box_lengths[2]
-
-        dist2 = dx * dx + dy * dy + dz * dz
-        within_radius[i] = dist2 <= r2_cut
-
-    return within_radius
-
-
-# The warning below reports whole percent, so a smaller rejected weight is noise.
-_MIN_REPORTED_FRACTION = 0.005
-
-
 def _choice_weights(angles_sampler):
     """Return a choice sampler's angles and their normalized weights."""
     angles = np.asarray(angles_sampler.kwargs["a"], dtype=float)
@@ -360,6 +284,9 @@ def check_angle_range(bond_length, radius, angles_sampler):
     ValueError
         If no angle in the sampled range can avoid the overlap.
     """
+    # The warning below reports whole percent, so a smaller rejected weight is noise.
+    _MIN_REPORTED_FRACTION = 0.005
+
     ratio = radius / (2.0 * bond_length)
     if ratio > 1.0:
         raise ValueError(

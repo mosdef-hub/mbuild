@@ -311,7 +311,3 @@ def generate_trials(state):
     # uniform azimuth around the chain direction.
     r = state.rng.normal(size=(state.trial_batch_size, 3)).astype(np.float32)
     return thetas, r
-
-
-def generate_crosslink_init_points():
-    pass

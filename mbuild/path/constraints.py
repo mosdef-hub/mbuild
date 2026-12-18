@@ -82,6 +82,11 @@ class Constraint:
         raise NotImplementedError("Must be implemented in subclasses")
 
     def find_low_density_points(self, points, n_candidates, buffer, k=10, rng=None):
+        """Return candidate points inside the volume, lowest local density first.
+
+        Same as ``sample_candidates``. See that method for the parameters
+        and return value.
+        """
         low_density_points = self.sample_candidates(
             points=points, n_candidates=n_candidates, buffer=buffer, k=k, rng=rng
         )

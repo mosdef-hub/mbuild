@@ -133,7 +133,20 @@ class Path:
         return 0
 
     def add_path(self, otherPath, other_coordinates=None):
-        """Add one path to current path."""
+        """Append the sites and bonds of another path to this one.
+
+        The other path's node indices are shifted to follow this path's
+        sites. No bonds are made between the two paths.
+
+        Parameters
+        ----------
+        otherPath : Path
+            The path to append.
+        other_coordinates : np.ndarray (N,3), optional
+            Coordinates to use for the appended sites instead of
+            ``otherPath.coordinates``. Must have one row per site in
+            ``otherPath``.
+        """
         if other_coordinates is None:
             other_coordinates = otherPath.coordinates
         initial_n_nodes = len(self)
@@ -143,6 +156,21 @@ class Path:
 
     @classmethod
     def from_compound(cls, compound):
+        """Create a Path from a Compound.
+
+        Each particle in the compound becomes a node in the bond graph, and
+        each bond in the compound becomes an edge.
+
+        Parameters
+        ----------
+        compound : mbuild.Compound
+            The compound to convert.
+
+        Returns
+        -------
+        Path
+            A new Path with the compound's coordinates, particle names, and bonds.
+        """
         coordinates = compound.xyz
         names = [particle.name for particle in compound.particles()]
 
@@ -164,17 +192,18 @@ class Path:
         return path
 
     def append_coordinates(self, points, bead_names):
-        """Create new coordinates for appending values to.
+        """Append sites to the path.
+
+        New nodes are added to the bond graph, but no bonds are made.
 
         Parameters
         ----------
-        points : array-like of float, shape (N, 3), required
-            A set of 3D coordinates to append to Path.coordinates.
-        names : array-like of str, shape (N, 3), required
-            The set of bead names that correspond to points, appends to Path.beads.
+        points : array-like of float, shape (N, 3) or (3,), required
+            Coordinates of the new sites. A single point can be passed as
+            shape (3,).
+        bead_names : str or array-like of str, shape (N,), required
+            Names of the new sites. A single string is used for every site.
         """
-        if hasattr(points, "__len__") and len(points) == 3 and points.ndim == 1:
-            points = np.asarray([points])
         if not isinstance(points, np.ndarray):
             try:
                 points = np.asarray(points)
@@ -218,13 +247,6 @@ class Path:
             name = self.beads[index]
             self.bond_graph.add_node(index, name=name)
             index += 1
-
-    def _extend_beads(self, bead_name):
-        """Update bead names to extended coordinates."""
-        diff = len(self.coordinates) - len(self.beads)
-        if not diff:
-            return
-        self.beads = np.concatenate((self.beads, [bead_name] * diff))
 
     # TODO: Can we accept negative attach indices?
     def _connect_edges(
@@ -292,9 +314,6 @@ class Path:
                 self.bond_graph.add_node(
                     idx, name=self.beads[idx], xyz=self.coordinates[idx]
                 )
-                self.bond_graph.add_node(
-                    idx, name=self.beads[idx], xyz=self.coordinates[idx]
-                )
             self.add_edge(idx1, idx)
 
     def add_edge(self, u, v, pbc=None, box_lengths=None):
@@ -334,7 +353,17 @@ class Path:
         )
 
     def remove_nodes(self, nodes_to_remove):
-        """Remove coordinates, bead_names, and update bond_graph concurrently."""
+        """Remove sites from the path, along with their bonds.
+
+        The remaining sites are renumbered from 0 so node indices still match
+        rows of ``coordinates`` and ``beads``. Any indices held from before
+        the call may no longer point to the same sites.
+
+        Parameters
+        ----------
+        nodes_to_remove : iterable of int
+            Indices of the sites to remove.
+        """
         nodes_to_remove = list(nodes_to_remove)
         mask = np.ones(len(self.coordinates), dtype=bool)
         mask[nodes_to_remove] = False
@@ -350,24 +379,10 @@ class Path:
         self.coordinates = self.coordinates[mask]
         self.beads = self.beads[mask]
 
-    def find_neighbors(
-        self, u, min_bond_length, max_bond_length, excluded_bond_depth=0
-    ):
-        """Don't add a new particle."""
-        # return candidate_neighbors
-
-    def get_bonded_sites(self):
-        """Get all bonded pairs and their bond-vector orientations."""
-        raise NotImplementedError(
-            "This feature of mBuild 2.0 has not been implemented yet."
-        )
-
     def to_compound(self):
         """Convert a path and its bond graph to an mBuild Compound."""
         compound = Compound()
         compounds = []
-        # TODO: Should we have a mass parameter? Could be useful for density termination
-        # TODO: Could also add an is_atomistic flag and validate the bead names here before sending to Compound.
         for node_id in self.bond_graph.nodes:
             compounds.append(
                 Compound(
@@ -690,6 +705,25 @@ class Path:
         return angles, angle_typesDict
 
     def freud_rdf(self, box=None, bins=50, r_max=1):
+        """Compute the radial distribution function of the path's sites with freud.
+
+        Parameters
+        ----------
+        box : mbuild.Box or array-like of 3 floats, optional
+            The box used for periodic distances. A ``Box`` is treated as
+            orthorhombic, so its angles are ignored. If None, the system is
+            treated as non-periodic.
+        bins : int, default 50
+            Number of bins in the RDF.
+        r_max : float, default 1
+            Maximum distance (nm) to compute the RDF out to.
+
+        Returns
+        -------
+        freud.density.RDF
+            The computed RDF. Use ``rdf.bin_centers`` and ``rdf.rdf`` to get
+            the curve.
+        """
         freud = import_("freud")
         if box is None:
             box = np.array([np.inf, np.inf, np.inf, 0, 0, 0])  # infinite box

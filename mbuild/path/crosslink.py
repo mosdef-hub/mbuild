@@ -474,7 +474,7 @@ def crosslink(
         )  # i.e. [0,0] means only one unique bonding site
     if crosslinkKey not in (0, 1):
         raise NotImplementedError(
-            "Have not implemented crosslinking for CrosslinkerGeometry with > 1 connection points. "
+            "Crosslinking for CrosslinkerGeometry with > 1 connection points has not been implemented yet. "
             "In the future, more candidatesGenerator functions will be used to handle placement "
             "on a case by case basis."
         )
@@ -604,11 +604,6 @@ def crosslink(
         )
 
     return path
-
-
-# =============================================================================
-# General crosslink functions
-# =============================================================================
 
 
 def _filter_initial_backbones(path, backbone_name, backbone_degree):
@@ -769,11 +764,6 @@ def _insert_crosslinker(
         )
 
 
-# =============================================================================
-# Direct Crosslinking (backbone to backbone)
-# =============================================================================
-
-
 def direct_crosslink(
     coords,
     backbone_sites,
@@ -784,7 +774,38 @@ def direct_crosslink(
     bond_graph=None,
     minimum_intrachain_depth=2,
 ):
-    """Yield candidate backbone site pairs for a direct crosslink bond."""
+    """Yield pairs of backbone sites that could be bonded directly to each other.
+
+    Backbone sites are visited in random order. For each one, every other
+    backbone site whose distance is within ``bond_tolerance`` of the bond
+    length is yielded as a candidate partner. The pairs are not checked for
+    overlaps. ``crosslink`` does that before accepting one.
+
+    Parameters
+    ----------
+    coords : np.ndarray, shape (N, 3)
+        Coordinates of every site in the path.
+    backbone_sites : np.ndarray of int
+        Indices of the sites that can be crosslinked.
+    crosslink_bond_lengthList : list of float
+        Target bond length (nm). Only the first entry is used.
+    bond_tolerance : float
+        Fractional tolerance on the bond length (0.1 = ±10%).
+    rng : numpy.random.Generator
+        Random number generator used to shuffle the backbone sites.
+    box : CuboidConstraint
+        Box that sets the periodic boundaries.
+    bond_graph : networkx.Graph, optional
+        Bond graph of the backbone. If given, sites within
+        ``minimum_intrachain_depth`` bonds of a site are not paired with it.
+    minimum_intrachain_depth : int, default 2
+        Number of bonds along the chain within which sites are excluded.
+
+    Yields
+    ------
+    tuple of (int, int)
+        Indices of the two backbone sites.
+    """
     box_center = box.center
     shifted_coords32 = (coords - box_center).astype(np.float32)
 
@@ -845,11 +866,6 @@ def _verify_direct_bond(
     return False
 
 
-# =============================================================================
-# One-Site Crosslinker
-# =============================================================================
-
-
 def one_site_crosslink(
     coords,
     backbone_sites,
@@ -860,7 +876,19 @@ def one_site_crosslink(
     bond_graph=None,
     minimum_intrachain_depth=2,
 ):
-    """Yield candidate backbone site pairs for a one-site crosslink."""
+    """Yield pairs of backbone sites that could share a single crosslinker site.
+
+    Works like ``direct_crosslink`` and takes the same parameters. The
+    difference is the search radius. Two sites are paired if they are close
+    enough for one crosslinker site to bond to both, which is within twice the
+    bond length, or the sum of both bond lengths if two are given. Where the
+    crosslinker goes is decided later by ``crosslink``.
+
+    Yields
+    ------
+    tuple of (int, int)
+        Indices of the two backbone sites.
+    """
     box_center = box.center
     if len(crosslink_bond_lengthList) == 1:
         r_max = 2 * crosslink_bond_lengthList[0] * (1 + bond_tolerance)
@@ -1088,20 +1116,6 @@ def _check_all_overlap(points, existing_points, radius, pbc, box_lengths):
         ):
             return False
     return True
-
-
-# =============================================================================
-# Two-Site Crosslinker
-# =============================================================================
-
-
-def two_site_crosslink():
-    """Crosslinking where backbones bond to two different crosslinker sites."""
-
-
-# =============================================================================
-# Periodic and neighbor utilities
-# =============================================================================
 
 
 def _find_neighbors(coords, box, origin_idx, r_max, r_min=0.0):

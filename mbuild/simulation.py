@@ -702,10 +702,6 @@ class HoomdSimulation(hoomd.simulation.Simulation):
         integrator.methods = [method]
         self.operations.integrator = integrator
 
-    def _update_integrator_forces(self):
-        """Sets which forces are passed to the integrator."""
-        self.operations.integrator.forces = self.active_forces
-
     def _update_snapshot(self):
         """Update the last snapshot and the compound's box stored in memory."""
         snapshot = self.state.get_snapshot()
