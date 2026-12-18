@@ -2335,6 +2335,96 @@ class Compound:
         """
         return conversion.to_gmso(self, **kwargs)
 
+    def to_arrays(self, include_ports=False):
+        """Export this Compound as contiguous Structure-of-Arrays (SoA) NumPy arrays.
+
+        Works for any bond graph topology (linear, branched, dendrimer, cyclic,
+        coarse-grained, or all-atom) without cloning per-atom Python objects.
+
+        Parameters
+        ----------
+        include_ports : bool, default=False
+            If True, include ghost port particles in the exported arrays.
+
+        Returns
+        -------
+        arrays : dict
+            Dictionary with keys ``positions`` ``(N, 3) float64`` (nm),
+            ``names`` (list of unique particle names), ``name_ids`` ``(N,) int32``,
+            ``elements`` ``(N,) uint8`` (atomic number, 0 for CG or unset),
+            ``charges`` ``(N,) float32``, ``masses`` ``(N,) float32`` (amu or NaN),
+            ``bonds`` ``(E, 2) int32``, ``bond_orders`` ``(E,) float32``,
+            and ``box`` (``mb.Box`` or ``None``).
+        """
+        particles = list(self.particles(include_ports=include_ports))
+        n = len(particles)
+        positions = np.empty((n, 3), dtype=np.float64)
+        name_ids = np.empty(n, dtype=np.int32)
+        elements = np.zeros(n, dtype=np.uint8)
+        charges = np.zeros(n, dtype=np.float32)
+        masses = np.full(n, np.nan, dtype=np.float32)
+
+        name_to_id = {}
+        names = []
+        idx_map = {}
+
+        for i, p in enumerate(particles):
+            idx_map[p] = i
+            positions[i] = p._pos
+            pname = p.name
+            nid = name_to_id.get(pname)
+            if nid is None:
+                nid = len(names)
+                name_to_id[pname] = nid
+                names.append(pname)
+            name_ids[i] = nid
+
+            el = p.element
+            if el is not None:
+                z = getattr(el, "atomic_number", 0) or 0
+                if 0 < z < 256:
+                    elements[i] = z
+                m = getattr(el, "mass", None)
+                if m is not None:
+                    masses[i] = float(m)
+
+            if p.charge:
+                charges[i] = float(p.charge)
+
+        bond_pairs = []
+        bond_orders = []
+        for bond in self.bonds(return_bond_order=True):
+            p1, p2 = bond[0], bond[1]
+            i1 = idx_map.get(p1)
+            i2 = idx_map.get(p2)
+            if i1 is not None and i2 is not None:
+                bond_pairs.append((i1, i2))
+                raw_order = bond[2] if len(bond) > 2 else None
+                if isinstance(raw_order, dict):
+                    raw_order = raw_order.get("bond_order")
+                bond_orders.append(
+                    np.nan if raw_order is None else float(raw_order)
+                )
+
+        if bond_pairs:
+            bonds_arr = np.asarray(bond_pairs, dtype=np.int32)
+            orders_arr = np.asarray(bond_orders, dtype=np.float32)
+        else:
+            bonds_arr = np.empty((0, 2), dtype=np.int32)
+            orders_arr = np.empty((0,), dtype=np.float32)
+
+        return {
+            "positions": positions,
+            "names": names,
+            "name_ids": name_ids,
+            "elements": elements,
+            "charges": charges,
+            "masses": masses,
+            "bonds": bonds_arr,
+            "bond_orders": orders_arr,
+            "box": self.box,
+        }
+
     def to_cgsmiles(self, fragname_map=None):
         """Write this coarse-grained Compound as a CGsmiles string.
 
