@@ -16,7 +16,11 @@ from scipy.interpolate import interp1d
 from mbuild import Box, Compound
 from mbuild.exceptions import PathConvergenceError
 from mbuild.path.angles import AnglesSampler
-from mbuild.path.constraints import CuboidConstraint, CylinderConstraint
+from mbuild.path.constraints import (
+    CuboidConstraint,
+    CylinderConstraint,
+    SphereConstraint,
+)
 from mbuild.path.namers import BEAD_NAME_DTYPE, BeadNamer
 from mbuild.path.path_utils import (
     check_angle_range,
@@ -497,6 +501,7 @@ class Path:
         steps=1000,
         seed=1,
         run_on_gpu=False,
+        box=None,
     ):
         """Relax the path with a coarse Kremer-Grest forcefield.
 
@@ -527,6 +532,13 @@ class Path:
             a GPU compatible version of HOOMD installed, and a compatible
             GPU available. If one isn't found, it will revert to the CPU.
             if False, HOOMD will run on the CPU.
+        box : Constraint, mb.Box, or array-like of 3 floats, optional
+            The volume the path was built in. Pass the walk's volume constraint
+            so bonds that cross a periodic face are measured at their minimum
+            image. An ``mb.Box`` or three lengths is treated as periodic on
+            every axis. Non-periodic axes are padded so beads do not interact
+            across them. If None, the path is relaxed in a non-periodic box
+            around its coordinates.
         """
         import mbuild.simulation
         from mbuild.utils.simulation.path_forces import (
@@ -536,10 +548,16 @@ class Path:
 
         # Scalar length scale for the displacement cap, even if per-type lengths
         # were given.
+        sim_box, pbc = None, None
+        if box is not None:
+            radii = (
+                bead_radius.values() if isinstance(bead_radius, dict) else [bead_radius]
+            )
+            sim_box, pbc = _relax_box(box, self.coordinates, pad=2 * max(radii))
         if isinstance(bond_length, (int, float)):
             bond_eff = bond_length
         else:
-            bond_eff = _mean_bond_length(self)
+            bond_eff = _mean_bond_length(self, box_lengths=sim_box, pbc=pbc)
         forcefield = PathForcefield(
             radius=bead_radius,
             bond_length=bond_length,
@@ -547,7 +565,11 @@ class Path:
             angles=angles_sampler,
         )
         sim = mbuild.simulation.HoomdSimulation(
-            self, forcefield=forcefield, seed=seed, run_on_gpu=run_on_gpu
+            self,
+            forcefield=forcefield,
+            seed=seed,
+            run_on_gpu=run_on_gpu,
+            box=sim_box,
         )
         sim.cap_displacement(n_steps=500, dt=1, max_displacement=0.01 * bond_eff)
         sim.fire(n_steps=steps)
@@ -1521,6 +1543,36 @@ def hard_sphere_random_walk(
         path.remove_nodes(range(state.init_count, len(path)))
 
     return path
+
+
+def _relax_box(box, coordinates, pad):
+    """Return the orthorhombic box lengths and periodic axes used to relax a path.
+
+    Periodic axes keep the volume's length. Non-periodic axes span the path's
+    coordinates plus ``pad`` on each side, since HOOMD boxes are periodic on
+    every axis.
+    """
+    if isinstance(box, CuboidConstraint):
+        lengths, pbc = box.box_lengths, box.pbc
+    elif isinstance(box, CylinderConstraint):
+        lengths, pbc = box.box_lengths, [False, False, box.periodic_height]
+    elif isinstance(box, SphereConstraint):
+        lengths, pbc = box.box_lengths, [False, False, False]
+    elif isinstance(box, Box):
+        if not np.allclose(box.angles, 90.0):
+            raise ValueError("Path.relax only supports orthorhombic boxes.")
+        lengths, pbc = box.lengths, [True, True, True]
+    else:
+        lengths, pbc = box, [True, True, True]
+    lengths = np.array(lengths, dtype=float)
+    pbc = np.asarray(pbc, dtype=bool)
+    if lengths.shape != (3,):
+        raise ValueError(f"box must have three lengths, got {lengths}.")
+    if np.any(~np.isfinite(lengths[pbc])):
+        raise ValueError("Periodic axes of box must have finite lengths.")
+    span = np.ptp(coordinates, axis=0)
+    lengths[~pbc] = span[~pbc] + 2 * pad
+    return lengths.tolist(), pbc
 
 
 def _normalize_initial_point(initial_point):
