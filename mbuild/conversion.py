@@ -76,7 +76,11 @@ def load(
         If True, ignore warning if no box is present. Defaults to True when
         loading from SMILES
     ``**kwargs`` : keyword arguments
-        Key word arguments passed to mdTraj, GMSO, RDKit, or pybel for loading.
+        Keyword arguments passed to mdTraj, GMSO, RDKit, pybel, or internal
+        PDB/mmCIF readers for loading. When loading PDB or mmCIF files with
+        ``backend="internal"``, accepts ``perceive_residues`` (bool,
+        default ``True``), ``ccd_library`` (:class:`mbuild.formats.CCDLibrary`,
+        optional), and ``strict`` (bool, default ``False``).
 
     Returns
     -------
@@ -168,7 +172,8 @@ def load_object(
     infer_hierarchy : bool, optional, default=True
         If True, infer hiereachy from chains and residues
     **kwargs : keyword arguments
-        Keyword arguments passed to mdTraj for loading
+        Keyword arguments passed to mdTraj, GMSO, or internal PDB/mmCIF readers
+        for loading.
 
     Returns
     -------
@@ -385,7 +390,8 @@ def load_file(
     infer_hierarchy : bool, optional, default=True
         If True, infer hierarchy from chains and residues
     **kwargs : keyword arguments
-        Keyword arguments passed to mdTraj for loading
+        Keyword arguments passed to mdTraj, GMSO, or internal PDB/mmCIF readers
+        for loading.
 
     Returns
     -------
@@ -419,6 +425,13 @@ def load_file(
             backend = "mdtraj" if is_available("mdtraj") else "parmed"
 
     # First check internal readers
+    ccd_kwargs = {"perceive_residues", "ccd_library", "strict"}.intersection(kwargs)
+    if backend != "internal" and ccd_kwargs:
+        used = ", ".join(sorted(ccd_kwargs))
+        raise MBuildError(
+            f"Residue perception option(s) ({used}) require "
+            "backend='internal' when loading PDB or mmCIF files."
+        )
     if backend == "internal":
         # Handle json format
         if extension == ".json":
@@ -431,6 +444,7 @@ def load_file(
                 compound=compound,
                 coords_only=coords_only,
                 infer_hierarchy=infer_hierarchy,
+                **kwargs,
             )
         if extension in (".cif", ".mmcif", ".pdbx"):
             return read_mmcif(
@@ -438,6 +452,7 @@ def load_file(
                 compound=compound,
                 coords_only=coords_only,
                 infer_hierarchy=infer_hierarchy,
+                **kwargs,
             )
         # Handle xyz file
     # Then gmso reader
