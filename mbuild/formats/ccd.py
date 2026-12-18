@@ -65,7 +65,7 @@ from mbuild.utils.io import import_
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["AtomTemplate", "BondTemplate", "ResidueTemplate", "CCDLibrary"]
+__all__ = ["AtomTemplate", "BondTemplate", "CCDLibrary", "ResidueTemplate"]
 
 CCD_CACHE_DIR = Path(__file__).parent.parent / "lib" / "biomolecules" / "ccd_cache"
 USER_CCD_CACHE_DIR = Path.home() / ".mbuild" / "ccd_cache"
@@ -112,8 +112,27 @@ _BASIC_ATOMS = {
     **{
         resname: [("N", "H3")]
         for resname in (
-            "ALA ARG ASN ASP CYS GLN GLU GLY HIS ILE LEU LYS "
-            "MET PHE SER THR TRP TYR VAL".split()
+            [
+                "ALA",
+                "ARG",
+                "ASN",
+                "ASP",
+                "CYS",
+                "GLN",
+                "GLU",
+                "GLY",
+                "HIS",
+                "ILE",
+                "LEU",
+                "LYS",
+                "MET",
+                "PHE",
+                "SER",
+                "THR",
+                "TRP",
+                "TYR",
+                "VAL",
+            ]
         )
     },
 }
@@ -135,8 +154,25 @@ _ATOM_NAME_SYNONYMS = {
     **{
         resname: {"H": ["H1"]}
         for resname in (
-            "ALA ARG ASN ASP GLN GLU GLY HIS ILE LEU LYS "
-            "MET PHE THR TRP TYR VAL".split()
+            [
+                "ALA",
+                "ARG",
+                "ASN",
+                "ASP",
+                "GLN",
+                "GLU",
+                "GLY",
+                "HIS",
+                "ILE",
+                "LEU",
+                "LYS",
+                "MET",
+                "PHE",
+                "THR",
+                "TRP",
+                "TYR",
+                "VAL",
+            ]
         )
     },
 }
