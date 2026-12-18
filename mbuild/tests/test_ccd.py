@@ -2,7 +2,8 @@ import urllib.request
 
 import pytest
 
-from mbuild.biopolymers import CCDLibrary, ccd
+from mbuild.formats import ccd
+from mbuild.formats.ccd import CCDLibrary
 from mbuild.tests.base_test import BaseTest
 from mbuild.utils.io import has_pycifrw
 

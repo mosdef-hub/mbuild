@@ -60,6 +60,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from mbuild.exceptions import MBuildError
+from mbuild.formats.mmcif import _cif_rows
 from mbuild.utils.io import import_
 
 logger = logging.getLogger(__name__)
@@ -470,21 +471,6 @@ class CCDLibrary:
         path = USER_CCD_CACHE_DIR / f"{resname}.cif"
         path.write_bytes(text)
         return path
-
-
-def _cif_rows(block, category):
-    """Return the rows of a CIF category as dicts keyed by item name.
-
-    A category with a single row is written as key-value pairs rather than
-    a ``loop_``, and pycifrw then returns strings instead of lists.
-    """
-    prefix = category + "."
-    columns = {}
-    for key in block.keys():
-        if key.startswith(prefix):
-            value = block[key]
-            columns[key[len(prefix) :]] = [value] if isinstance(value, str) else value
-    return [dict(zip(columns, values)) for values in zip(*columns.values())]
 
 
 def _with_leaving(template, name):
