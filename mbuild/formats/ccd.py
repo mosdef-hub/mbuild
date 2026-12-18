@@ -58,6 +58,7 @@ import re
 import urllib.request
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import ClassVar
 
 from mbuild.exceptions import MBuildError
 from mbuild.formats.mmcif import _cif_rows
@@ -449,7 +450,7 @@ class CCDLibrary:
 
     # Parsed variants shared by all instances, keyed by file path and
     # modification time.
-    _parse_cache = {}
+    _parse_cache: ClassVar[dict] = {}
 
     def __init__(self, paths=None, download=False):
         self._paths = [Path(p) for p in paths or []]
