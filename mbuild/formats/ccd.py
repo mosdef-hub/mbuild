@@ -72,10 +72,17 @@ CCD_CACHE_DIR = Path(__file__).parent.parent / "lib" / "biomolecules" / "ccd_cac
 USER_CCD_CACHE_DIR = Path.home() / ".mbuild" / "ccd_cache"
 RCSB_CCD_URL = "https://files.rcsb.org/ligands/download/{}.cif"
 
-_PEPTIDE_LINKING_TYPES = {
-    "L-PEPTIDE LINKING",
-    "PEPTIDE LINKING",
-    "D-PEPTIDE LINKING",
+# Map wwPDB _chem_comp.type to (linking_class, head_atom, tail_atom).
+# In sequence order, residue i's tail_link_atom bonds to residue i+1's
+# head_link_atom (for example, C to N in peptides, O3' to P in nucleic acids).
+_LINKING_SPECS = {
+    "L-PEPTIDE LINKING": ("peptide", "N", "C"),
+    "PEPTIDE LINKING": ("peptide", "N", "C"),
+    "D-PEPTIDE LINKING": ("peptide", "N", "C"),
+    "DNA LINKING": ("nucleic", "P", "O3'"),
+    "RNA LINKING": ("nucleic", "P", "O3'"),
+    "L-DNA LINKING": ("nucleic", "P", "O3'"),
+    "L-RNA LINKING": ("nucleic", "P", "O3'"),
 }
 
 _CIF_BOND_ORDERS = {"SING": 1, "DOUB": 2, "TRIP": 3}
@@ -195,6 +202,9 @@ class AtomTemplate:
         Formal charge of the atom in this variant.
     leaving : bool, optional, default=False
         True if the atom is absent when the residue bonds to a neighbor.
+        For multi-atom leaving groups (such as ``OXT`` and ``HXT``), every
+        atom in the leaving group must set ``leaving=True`` and connect to
+        the link atom through leaving atoms.
     aromatic : bool, optional, default=False
         The CCD aromatic flag of the atom.
     synonyms : tuple of str, optional, default=()
@@ -231,7 +241,20 @@ class ResidueTemplate:
     atoms : tuple of AtomTemplate
     bonds : tuple of BondTemplate
     linking : str, optional, default=None
-        ``"peptide"`` for components that link through peptide bonds.
+        Polymer linkage class, e.g. ``"peptide"``, ``"nucleic"``, or any
+        custom string such as ``"ether"`` or ``"amide"``. Adjacent residues
+        link automatically only when they share the same non-None class.
+        For non-linear or multi-port branched residues (dendrimers,
+        glycans, crosslinks), leave ``linking``, ``head_link_atom``, and
+        ``tail_link_atom`` as ``None``, mark every atom in each leaving
+        group with ``leaving=True``, and supply inter-residue bonds via
+        PDB ``CONECT`` or mmCIF ``_struct_conn`` records.
+    head_link_atom : str, optional, default=None
+        Atom bonded to the preceding residue in sequence order (e.g.
+        ``"N"`` for peptides, ``"P"`` for nucleic acids).
+    tail_link_atom : str, optional, default=None
+        Atom bonded to the following residue in sequence order (e.g.
+        ``"C"`` for peptides, ``"O3'"`` for nucleic acids).
     crosslink : tuple of str, optional, default=None
         Atom names of a crosslink, e.g. ``("SG", "SG")`` for a disulfide.
     """
@@ -241,7 +264,171 @@ class ResidueTemplate:
     atoms: tuple
     bonds: tuple
     linking: str = None
+    head_link_atom: str = None
+    tail_link_atom: str = None
     crosslink: tuple = None
+
+    def __post_init__(self):
+        names = {atom.name for atom in self.atoms}
+        for bond in self.bonds:
+            if bond.atom1 not in names or bond.atom2 not in names:
+                raise MBuildError(
+                    f"Template {self.name!r} bond ({bond.atom1!r}, "
+                    f"{bond.atom2!r}) references an atom not in atoms."
+                )
+        if self.head_link_atom is not None and self.head_link_atom not in names:
+            raise MBuildError(
+                f"Template {self.name!r} head_link_atom "
+                f"{self.head_link_atom!r} is not in atoms."
+            )
+        if self.tail_link_atom is not None and self.tail_link_atom not in names:
+            raise MBuildError(
+                f"Template {self.name!r} tail_link_atom "
+                f"{self.tail_link_atom!r} is not in atoms."
+            )
+        if self.linking is None and (
+            self.head_link_atom is not None or self.tail_link_atom is not None
+        ):
+            logger.warning(
+                f"Template {self.name!r} sets head_link_atom/tail_link_atom "
+                "with linking=None; set a non-empty linking string (such as "
+                "'ether' or 'amide') to enable sequence-adjacent linking."
+            )
+
+    @classmethod
+    def from_compound(
+        cls,
+        compound,
+        name=None,
+        description=None,
+        leaving_atoms=(),
+        linking=None,
+        head_link_atom=None,
+        tail_link_atom=None,
+        crosslink=None,
+        head_tag="head",
+        tail_tag="tail",
+    ):
+        """Build a ``ResidueTemplate`` from an ``mbuild.Compound``.
+
+        Every particle in ``compound`` must have a unique ``name`` matching
+        the atom names used in the target PDB or mmCIF file. Elements,
+        formal charges, and bond orders are read directly from ``compound``.
+        When ``head_link_atom`` or ``tail_link_atom`` is omitted and a
+        particle carries ``particle_tag == head_tag`` (or ``tail_tag``),
+        that particle is used automatically, matching
+        ``mbuild.polymer.Polymer.add_monomer``.
+
+        Parameters
+        ----------
+        compound : mbuild.Compound
+            Monomer compound with unique particle names and assigned elements.
+        name : str, optional, default=None
+            Residue name (stored uppercase). Defaults to ``compound.name``.
+        description : str, optional, default=None
+            Human-readable template description. Defaults to ``name``.
+        leaving_atoms : iterable of str, optional, default=()
+            Particle names that leave when the residue bonds to a neighbor.
+        linking : str, optional, default=None
+            Polymer linkage class (for example ``"ether"`` or ``"amide"``).
+            Leave ``None`` for non-linear or multi-port branched residues.
+        head_link_atom : str, optional, default=None
+            Atom bonded to the preceding residue in sequence order.
+        tail_link_atom : str, optional, default=None
+            Atom bonded to the following residue in sequence order.
+        crosslink : tuple of str, optional, default=None
+            Atom names of a crosslink, e.g. ``("SG", "SG")``.
+        head_tag : str, optional, default="head"
+            Particle tag checked when ``head_link_atom`` is None.
+        tail_tag : str, optional, default="tail"
+            Particle tag checked when ``tail_link_atom`` is None.
+
+        Returns
+        -------
+        ResidueTemplate
+        """
+        particles = list(compound.particles())
+        if not particles:
+            raise MBuildError(
+                "ResidueTemplate.from_compound requires a non-empty Compound."
+            )
+        seen = set()
+        for particle in particles:
+            if particle.name in seen:
+                raise MBuildError(
+                    "ResidueTemplate.from_compound requires unique particle "
+                    f"names within a residue (found duplicate "
+                    f"{particle.name!r}). Assign unique atom names matching "
+                    "your PDB/mmCIF file, or load a named monomer from a "
+                    ".mol2 or .pdb file."
+                )
+            seen.add(particle.name)
+
+        leaving_set = set(leaving_atoms)
+        unknown_leaving = sorted(leaving_set - seen)
+        if unknown_leaving:
+            raise MBuildError(
+                f"leaving_atoms {unknown_leaving} are not in compound particles."
+            )
+
+        if head_link_atom is None and head_tag:
+            head_match = next(
+                (
+                    p.name
+                    for p in particles
+                    if getattr(p, "particle_tag", None) == head_tag
+                ),
+                None,
+            )
+            if head_match is not None:
+                head_link_atom = head_match
+        if tail_link_atom is None and tail_tag:
+            tail_match = next(
+                (
+                    p.name
+                    for p in particles
+                    if getattr(p, "particle_tag", None) == tail_tag
+                ),
+                None,
+            )
+            if tail_match is not None:
+                tail_link_atom = tail_match
+
+        atoms = []
+        for particle in particles:
+            if particle.element is None:
+                raise MBuildError(
+                    f"Particle {particle.name!r} has no element assigned."
+                )
+            charge = (
+                int(particle.formal_charge) if particle.formal_charge is not None else 0
+            )
+            atoms.append(
+                AtomTemplate(
+                    name=particle.name,
+                    element=particle.element.symbol,
+                    formal_charge=charge,
+                    leaving=particle.name in leaving_set,
+                )
+            )
+
+        bonds = []
+        for p1, p2, data in compound.bonds(return_bond_order=True):
+            raw_order = data.get("bond_order") if isinstance(data, dict) else 1
+            order = round(raw_order) if raw_order else 1
+            bonds.append(BondTemplate(p1.name, p2.name, order))
+
+        resname = (name or compound.name or "RES").upper()
+        return cls(
+            name=resname,
+            description=description or resname,
+            atoms=tuple(atoms),
+            bonds=tuple(bonds),
+            linking=linking,
+            head_link_atom=head_link_atom,
+            tail_link_atom=tail_link_atom,
+            crosslink=crosslink,
+        )
 
     # Templates are frozen, so the lookup tables below are computed once.
     # The returned sets and dicts are shared and must not be modified.
@@ -346,36 +533,39 @@ class ResidueTemplate:
             stack.extend(self.bonded_names(current))
         return fragment
 
-    @property
-    def prior_link_atom(self):
-        """Return the atom bonded to the preceding residue, or None."""
-        if self.linking != "peptide" or "N" not in self.atom_names:
-            return None
-        return "N"
-
-    @property
-    def posterior_link_atom(self):
-        """Return the atom bonded to the following residue, or None."""
-        if self.linking != "peptide" or "C" not in self.atom_names:
-            return None
-        return "C"
-
     @functools.cached_property
-    def prior_fragment(self):
+    def head_fragment(self):
         """Return the leaving atoms lost on bonding to a preceding residue."""
-        if self.prior_link_atom is None:
+        if self.head_link_atom is None:
             return set()
-        return self.leaving_fragment_of(self.prior_link_atom)
+        return self.leaving_fragment_of(self.head_link_atom)
 
     @functools.cached_property
-    def posterior_fragment(self):
+    def tail_fragment(self):
         """Return the leaving atoms lost on bonding to a following residue."""
-        if self.posterior_link_atom is None:
+        if self.tail_link_atom is None:
             return set()
-        return self.leaving_fragment_of(self.posterior_link_atom)
+        return self.leaving_fragment_of(self.tail_link_atom)
+
+    @functools.cached_property
+    def link_sites(self):
+        """Return mapping of non-leaving atom names to their leaving fragments.
+
+        Every non-leaving atom bonded to at least one leaving atom is a
+        potential inter-residue bond site (backbone head or tail, disulfide
+        crosslink, glycan linkage, or dendrimer branch point).
+        """
+        sites = {}
+        for atom in self.atoms:
+            if atom.leaving:
+                continue
+            fragment = self.leaving_fragment_of(atom.name)
+            if fragment:
+                sites[atom.name] = fragment
+        return sites
 
 
-def parse_ccd_cif(filename):
+def parse_ccd_cif(filename, linking_specs=None):
     """Parse a CCD component ``.cif`` file into a ResidueTemplate.
 
     The template is the CCD species as written, e.g. the free amino acid
@@ -384,7 +574,19 @@ def parse_ccd_cif(filename):
     Parameters
     ----------
     filename : str or pathlib.Path
-        Path to the ``.cif`` file.
+        Path to the ``.cif`` file. Minimal required CIF entries are
+        ``_chem_comp.id``, ``_chem_comp_atom`` (``atom_id``,
+        ``type_symbol``, and optional ``charge``, ``alt_atom_id``,
+        ``pdbx_leaving_atom_flag``, ``pdbx_aromatic_flag``), and
+        ``_chem_comp_bond`` (``atom_id_1``, ``atom_id_2``,
+        ``value_order`` using ``SING``/``DOUB``/``TRIP``). Include
+        ``_chem_comp.type`` for automatic polymer backbone linking.
+    linking_specs : dict, optional, default=None
+        Optional mapping from ``_chem_comp.type`` strings (case-insensitive)
+        to ``(linking_class, head_atom, tail_atom)`` tuples, where
+        ``head_atom`` bonds to the preceding residue and ``tail_atom``
+        bonds to the following residue. Merged on top of the built-in
+        peptide and nucleic-acid linking table.
 
     Returns
     -------
@@ -421,12 +623,27 @@ def parse_ccd_cif(filename):
         )
         for row in _cif_rows(block, "_chem_comp_bond")
     )
+    atom_names = {atom.name for atom in atoms}
+    specs = _LINKING_SPECS
+    if linking_specs:
+        specs = {**_LINKING_SPECS, **{k.upper(): v for k, v in linking_specs.items()}}
+    spec = specs.get(comp_type)
+    if spec is not None:
+        linking, head_atom, tail_atom = spec
+        head_link_atom = head_atom if head_atom in atom_names else None
+        tail_link_atom = tail_atom if tail_atom in atom_names else None
+    else:
+        linking = None
+        head_link_atom = None
+        tail_link_atom = None
     return ResidueTemplate(
         name=resname,
         description=" ".join(description.split()),
         atoms=tuple(atoms),
         bonds=bonds,
-        linking="peptide" if comp_type in _PEPTIDE_LINKING_TYPES else None,
+        linking=linking,
+        head_link_atom=head_link_atom,
+        tail_link_atom=tail_link_atom,
     )
 
 
@@ -442,21 +659,98 @@ class CCDLibrary:
     Parameters
     ----------
     paths : list of str or pathlib.Path, optional, default=None
-        Directories searched first for ``{RESNAME}.cif`` files.
+        Directories searched first for ``{RESNAME}.cif`` files, or direct
+        paths to individual ``.cif`` files.
     download : bool, optional, default=False
         Download residues found in no directory from files.rcsb.org into
         the user download cache.
+    linking_specs : dict, optional, default=None
+        Optional mapping from ``_chem_comp.type`` strings (case-insensitive)
+        to ``(linking_class, head_atom, tail_atom)`` tuples for custom
+        polymer ``.cif`` libraries, where ``head_atom`` bonds to the
+        preceding residue and ``tail_atom`` bonds to the following residue.
+
+    Examples
+    --------
+    Build a custom polyethylene glycol (PEG) template from a named monomer
+    ``Compound`` (for example, loaded from ``.mol2`` or ``.pdb``) and pass
+    the library to ``mb.load``::
+
+        import mbuild as mb
+        from mbuild.formats import CCDLibrary, ResidueTemplate
+
+        monomer = mb.load("peg_monomer.mol2")
+        peg = ResidueTemplate.from_compound(
+            monomer,
+            name="PEG",
+            leaving_atoms=("HO1", "OH", "HO2"),
+            linking="ether",
+            head_link_atom="O1",
+            tail_link_atom="C2",
+        )
+        lib = CCDLibrary()
+        lib.register("PEG", peg)
+        polymer = mb.load(
+            "peg.pdb", backend="internal", ccd_library=lib, strict=True
+        )
     """
 
-    # Parsed variants shared by all instances, keyed by file path and
-    # modification time.
+    # Parsed variants shared by all instances, keyed by file path,
+    # modification time, and any custom linking specs.
     _parse_cache: ClassVar[dict] = {}
 
-    def __init__(self, paths=None, download=False):
-        self._paths = [Path(p) for p in paths or []]
+    def __init__(self, paths=None, download=False, linking_specs=None):
+        self._paths = []
+        self._explicit_files = {}
+        for entry in paths or []:
+            path = Path(entry)
+            if path.is_file():
+                if path.suffix.lower() != ".cif":
+                    raise MBuildError(
+                        f"CCDLibrary paths entry {path} is a file, not a "
+                        ".cif file or directory."
+                    )
+                self._explicit_files.setdefault(path.stem.upper(), path)
+            else:
+                self._paths.append(path)
         self._paths += [CCD_CACHE_DIR, USER_CCD_CACHE_DIR]
         self._download = download
+        self._linking_specs = {k.upper(): v for k, v in (linking_specs or {}).items()}
         self._templates = {}
+        self._registered = set()
+
+    def register(self, resname, templates):
+        """Register custom template variant(s) for a residue name.
+
+        Registered templates take precedence over ``.cif`` files on disk
+        and let users model custom linear, cyclic, or branched monomers
+        without editing bundled CCD files. For multi-port branched
+        residues, leave ``linking``, ``head_link_atom``, and
+        ``tail_link_atom`` as ``None``, mark every atom of each leaving
+        group with ``leaving=True``, and provide inter-residue bonds via
+        PDB ``CONECT`` or mmCIF ``_struct_conn`` records.
+
+        Parameters
+        ----------
+        resname : str
+            Residue name (case-insensitive, stored uppercase).
+        templates : ResidueTemplate or iterable of ResidueTemplate
+            One template or a non-empty sequence of template variants.
+        """
+        if isinstance(templates, ResidueTemplate):
+            variant_list = [templates]
+        else:
+            variant_list = list(templates)
+        if not variant_list or not all(
+            isinstance(t, ResidueTemplate) for t in variant_list
+        ):
+            raise MBuildError(
+                "register() requires a ResidueTemplate or a non-empty "
+                "sequence of ResidueTemplate objects."
+            )
+        key = resname.upper()
+        self._templates[key] = variant_list
+        self._registered.add(key)
 
     def __contains__(self, resname):
         try:
@@ -473,22 +767,26 @@ class CCDLibrary:
 
     def _load(self, resname):
         """Find, parse and expand the templates of one residue."""
-        for directory in self._paths:
-            path = directory / f"{resname}.cif"
-            if path.exists():
-                break
+        if resname in self._explicit_files:
+            path = self._explicit_files[resname]
         else:
-            if not self._download:
-                raise KeyError(
-                    f"Residue {resname!r} is not in the CCD template library. "
-                    "Pass download=True to fetch it from RCSB, or add its "
-                    ".cif file to one of the library paths."
-                )
-            path = self._download_cif(resname)
+            for directory in self._paths:
+                path = directory / f"{resname}.cif"
+                if path.exists():
+                    break
+            else:
+                if not self._download:
+                    raise KeyError(
+                        f"Residue {resname!r} is not in the CCD template library. "
+                        "Pass download=True to fetch it from RCSB, or add its "
+                        ".cif file to one of the library paths."
+                    )
+                path = self._download_cif(resname)
         path = path.resolve()
-        key = (str(path), path.stat().st_mtime_ns)
+        spec_key = tuple(sorted(self._linking_specs.items()))
+        key = (str(path), path.stat().st_mtime_ns, spec_key)
         if key not in CCDLibrary._parse_cache:
-            template = _patch(parse_ccd_cif(path))
+            template = _patch(parse_ccd_cif(path, linking_specs=self._linking_specs))
             CCDLibrary._parse_cache[key] = _protonation_variants(template)
         return CCDLibrary._parse_cache[key]
 
@@ -528,8 +826,18 @@ def _patch(template):
     link through a peptide bond and lose ``H``. The ``HG`` of cysteine
     leaves when ``SG`` forms a disulfide.
     """
-    if template.name in ("ACE", "NME"):
-        template = replace(_with_leaving(template, "H"), linking="peptide")
+    if template.name == "ACE":
+        template = replace(
+            _with_leaving(template, "H"),
+            linking="peptide",
+            tail_link_atom="C",
+        )
+    elif template.name == "NME":
+        template = replace(
+            _with_leaving(template, "H"),
+            linking="peptide",
+            head_link_atom="N",
+        )
     elif template.name == "CYS":
         template = replace(_with_leaving(template, "HG"), crosslink=("SG", "SG"))
     extra = _ATOM_NAME_SYNONYMS.get(template.name, {})
