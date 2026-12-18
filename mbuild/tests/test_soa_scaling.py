@@ -311,9 +311,7 @@ class TestSoAArrayExportAndImport:
             name="N", pos=[0.0, 0.0, 0.0], element="N", formal_charge=1
         )
         c1 = mb.Compound(name="C", pos=[0.14, 0.0, 0.0], element="C", formal_charge=0)
-        c2 = mb.Compound(
-            name="C", pos=[0.21, 0.12, 0.0], element="C", formal_charge=0
-        )
+        c2 = mb.Compound(name="C", pos=[0.21, 0.12, 0.0], element="C", formal_charge=0)
         o_minus = mb.Compound(
             name="O", pos=[0.07, 0.12, 0.0], element="O", formal_charge=-1
         )

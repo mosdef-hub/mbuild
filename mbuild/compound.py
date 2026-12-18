@@ -1,6 +1,5 @@
 """Module for working with mBuild Compounds."""
 
-import itertools
 import logging
 from collections import OrderedDict
 from collections.abc import Iterable, Sequence
@@ -294,9 +293,7 @@ class Compound:
         if not self.children:
             return (self,)
         cache = (
-            self._particles_with_ports_cache
-            if include_ports
-            else self._particles_cache
+            self._particles_with_ports_cache if include_ports else self._particles_cache
         )
         if cache is not None:
             return cache
@@ -1799,7 +1796,11 @@ class Compound:
             # This is the very top level, and hence have to be independent
             return True
         bond_graph = self.root._bond_graph
-        if bond_graph is None or bond_graph is False or not bond_graph.number_of_edges():
+        if (
+            bond_graph is None
+            or bond_graph is False
+            or not bond_graph.number_of_edges()
+        ):
             # If there is no bond in the top level, then everything is independent
             return True
         particles = self._get_cached_particles(include_ports=False)
@@ -2549,9 +2550,7 @@ class Compound:
                     continue
                 bond_pairs.append((i1, i2))
                 raw_order = data.get("bond_order") if isinstance(data, dict) else data
-                bond_orders.append(
-                    np.nan if raw_order is None else float(raw_order)
-                )
+                bond_orders.append(np.nan if raw_order is None else float(raw_order))
 
         if bond_pairs:
             bonds_arr = np.asarray(bond_pairs, dtype=np.int32)
@@ -2645,7 +2644,11 @@ class Compound:
 
         for i in range(n):
             p = Compound.__new__(Compound)
-            pname = names_table[name_ids_list[i]] if name_ids_list is not None else "Particle"
+            pname = (
+                names_table[name_ids_list[i]]
+                if name_ids_list is not None
+                else "Particle"
+            )
             p.name = pname
             p._pos = positions[i]
             p.parent = comp
@@ -2680,7 +2683,9 @@ class Compound:
             if masses_list is not None:
                 mval = masses_list[i]
                 if mval == mval:  # fast finite check (excludes NaN)
-                    if el is None or abs(mval - el.mass) > 1e-5 * max(1.0, abs(el.mass)):
+                    if el is None or abs(mval - el.mass) > 1e-5 * max(
+                        1.0, abs(el.mass)
+                    ):
                         pmass = mval
             p._mass = pmass
 
