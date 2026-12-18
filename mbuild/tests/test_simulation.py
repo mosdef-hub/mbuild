@@ -12,6 +12,7 @@ from mbuild.simulation import (
 )
 from mbuild.tests.base_test import BaseTest
 from mbuild.utils.io import get_fn, has_foyer, has_hoomd
+from mbuild.utils.periodic import minimum_image
 
 
 def _make_simple_compound(n=5, spacing=0.15):
@@ -1046,6 +1047,48 @@ class TestHoomdSimulation(BaseTest):
         )
         assert wider_cut.forces is not bigger.forces
         assert wider_cut.forces is not sim.forces
+
+    @pytest.mark.skipif(not has_hoomd, reason="hoomd is not installed")
+    @pytest.mark.parametrize("pbc", [(True, True, True), (True, True, False)])
+    def test_relax_path_periodic(self, pbc):
+        """Bonds across a periodic face keep their length when the box is given."""
+        from mbuild.path.build import hard_sphere_random_walk
+        from mbuild.path.constraints import CuboidConstraint
+
+        L = 3.0
+        box = CuboidConstraint(L, L, L, pbc=pbc)
+        path = hard_sphere_random_walk(
+            bond_length=0.25,
+            radius=0.22,
+            termination=400,
+            volume_constraint=box,
+            seed=1,
+        )
+        periodic = np.asarray(pbc)
+
+        def bond_lengths():
+            u, v = np.asarray(list(path.bond_graph.edges())).T
+            bonds = minimum_image(
+                path.coordinates[v] - path.coordinates[u], [L, L, L], pbc
+            )
+            return np.linalg.norm(bonds, axis=1)
+
+        raw = np.linalg.norm(np.diff(path.coordinates.astype(float), axis=0), axis=1)
+        assert np.any(raw > L / 2)  # the walk has bonds across a periodic face
+
+        path.relax(bead_radius=0.22, bond_length=0.25, steps=2000, box=box)
+        assert bond_lengths().max() < 0.3
+        assert np.all(np.abs(path.coordinates[:, periodic]) <= L / 2 + 1e-4)
+
+    @pytest.mark.skipif(not has_hoomd, reason="hoomd is not installed")
+    def test_relax_path_rejects_infinite_periodic_box(self):
+        from mbuild.path.build import straight_line
+        from mbuild.path.constraints import CuboidConstraint
+
+        path = straight_line(spacing=0.25, N=5)
+        box = CuboidConstraint(np.inf, 3, 3, pbc=(True, True, True))
+        with pytest.raises(ValueError, match="finite"):
+            path.relax(bead_radius=0.22, bond_length=0.25, box=box)
 
     @pytest.mark.skipif(not has_hoomd, reason="hoomd is not installed")
     def test_relax_path(self):
