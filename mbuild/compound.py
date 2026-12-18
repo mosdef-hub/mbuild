@@ -190,8 +190,11 @@ class Compound:
         self.labels = OrderedDict()
         self.referrers = set()
 
-        self.bond_graph = BondGraph()
-        self.bond_graph.add_node(self)
+        # False marks a lazy single-node BondGraph; None means owned by an ancestor.
+        self._bond_graph = False
+        self._particles_cache = None
+        self._particles_with_ports_cache = None
+        self._box_bounds_cache = None
 
         self.port_particle = port_particle
 
@@ -246,10 +249,80 @@ class Compound:
                     particle = Compound(name=node.name, pos=node.pos)
                     searched_nodes[node] = particle
                     particle.parent = cpd
+                    particle._bond_graph = None
                     cpd.children.append(particle)
                 new_edge.append(searched_nodes[node])
             cpd.add_bond(new_edge, bond_order=border)
+        cpd._invalidate_particle_cache()
         return cpd
+
+    @property
+    def bond_graph(self):
+        """Return the BondGraph for this Compound, materializing it lazily."""
+        if self._bond_graph is False:
+            bg = BondGraph()
+            bg.add_node(self)
+            self._bond_graph = bg
+        return self._bond_graph
+
+    @bond_graph.setter
+    def bond_graph(self, value):
+        self._bond_graph = value
+
+    def _invalidate_particle_cache(self, keep_self_box_bounds=False):
+        """Clear cached leaf-particle tuples on self and all ancestors."""
+        self._particles_cache = None
+        self._particles_with_ports_cache = None
+        if not keep_self_box_bounds:
+            self._box_bounds_cache = None
+        node = self.parent
+        while node is not None:
+            node._particles_cache = None
+            node._particles_with_ports_cache = None
+            node._box_bounds_cache = None
+            node = node.parent
+
+    def _invalidate_box_bounds_cache(self):
+        """Clear cached fractional box bounds on self and all ancestors."""
+        node = self
+        while node is not None:
+            node._box_bounds_cache = None
+            node = node.parent
+
+    def _get_cached_particles(self, include_ports=False):
+        """Return a cached tuple of leaf particles in DFS preorder."""
+        if not self.children:
+            return (self,)
+        cache = (
+            self._particles_with_ports_cache
+            if include_ports
+            else self._particles_cache
+        )
+        if cache is not None:
+            return cache
+        particles = []
+        stack = list(reversed(self.children))
+        while stack:
+            node = stack.pop()
+            children = node.children
+            if children:
+                node_cache = (
+                    node._particles_with_ports_cache
+                    if include_ports
+                    else node._particles_cache
+                )
+                if node_cache is not None:
+                    particles.extend(node_cache)
+                else:
+                    stack.extend(reversed(children))
+            elif include_ports or not node.port_particle:
+                particles.append(node)
+        result = tuple(particles)
+        if include_ports:
+            self._particles_with_ports_cache = result
+        else:
+            self._particles_cache = result
+        return result
 
     def particles(self, include_ports=False):
         """Return all Particles of the Compound.
@@ -264,16 +337,13 @@ class Compound:
         mb.Compound
             The next Particle in the Compound
         """
-        if not self.children:
-            yield self
-        else:
-            yield from self._particles(include_ports)
+        return iter(self._get_cached_particles(include_ports=include_ports))
 
     def _particles(self, include_ports=False):
         """Return all Particles of the Compound."""
-        for child in self.successors():
-            if not child.children and (include_ports or not child.port_particle):
-                yield child
+        if not self.children:
+            return iter(())
+        return iter(self._get_cached_particles(include_ports=include_ports))
 
     def successors(self):
         """Yield Compounds below self in the hierarchy.
@@ -361,14 +431,13 @@ class Compound:
             The number of Particles in the Compound
 
         """
-        if not self.children:
-            return 1
-        else:
-            return self._n_particles(include_ports=False)
+        return len(self._get_cached_particles(include_ports=False))
 
     def _n_particles(self, include_ports=False):
         """Return the number of Particles in the Compound."""
-        return sum(1 for _ in self._particles(include_ports))
+        if not self.children:
+            return 0
+        return len(self._get_cached_particles(include_ports=include_ports))
 
     def _contains_only_ports(self):
         if self.children:
@@ -539,12 +608,10 @@ class Compound:
         mb.Compound
             The Compound at the top of self's hierarchy
         """
-        parent = None
-        for parent in self.ancestors():
-            pass
-        if parent is None:
-            return self
-        return parent
+        node = self
+        while node.parent is not None:
+            node = node.parent
+        return node
 
     def particles_by_name(self, name):
         """Return all Particles of the Compound with a specific name.
@@ -822,17 +889,18 @@ class Compound:
                         "the list-like object of child Compounds. "
                         f"total length of labels: {len(label_list)}, new_child: {len(new_child)}."
                     )
-            if containment and not isinstance(self, Port):
+            if containment and compound_list and not isinstance(self, Port):
                 root_bg = self.root.bond_graph
+                if root_bg.has_node(self):
+                    root_bg.remove_node(self)
                 for child in compound_list:
-                    bg = child.bond_graph
-                    if bg:
-                        # Once self contains children, it is no longer a particle.
-                        if root_bg.has_node(self):
-                            root_bg.remove_node(self)
+                    bg = child._bond_graph
+                    if bg is False:
+                        root_bg.add_node(child)
+                    elif bg:
                         root_bg.update(bg)
             for i, child in enumerate(compound_list):
-                child.bond_graph = None
+                child._bond_graph = None
                 if label is not None:
                     self.add(
                         child,
@@ -870,16 +938,21 @@ class Compound:
                 )
             self.children.append(new_child)
             new_child.parent = self
+            self._invalidate_particle_cache(
+                keep_self_box_bounds=bool(self._box and check_box_size)
+            )
 
-            if new_child.bond_graph is not None and not isinstance(self, Port):
-                # If anything is added at self level, it is no longer a particle
-                # search for self in self.root.bond_graph and remove self
-                if self.root.bond_graph.has_node(self):
-                    self.root.bond_graph.remove_node(self)
-                # Merge the new child's bond_graph into the root's
-                self.root.bond_graph.update(new_child.bond_graph)
-
-                new_child.bond_graph = None
+            child_bg = new_child._bond_graph
+            if child_bg is not None and not isinstance(self, Port):
+                # Once self contains children, it is no longer a particle.
+                root_bg = self.root.bond_graph
+                if root_bg.has_node(self):
+                    root_bg.remove_node(self)
+                if child_bg is False:
+                    root_bg.add_node(new_child)
+                else:
+                    root_bg.update(child_bg)
+                new_child._bond_graph = None
 
         # Add new_part to labels. Does not currently support batch add.
         if label is None:
@@ -935,12 +1008,20 @@ class Compound:
                     )
 
         # Check that particle span fits within box after adding compound
-        if self.box and check_box_size and self._particles_exceed_box(self.box):
-            logger.warning(
-                "After adding new Compound, particles exceed the dimensions "
-                "of Compound.box. There may be particles outside of the "
-                "defined simulation box."
+        if self.box and check_box_size:
+            exceeds = (
+                self._check_box_after_add(new_child)
+                if containment
+                else self._particles_exceed_box(self.box)
             )
+            if exceeds:
+                logger.warning(
+                    "After adding new Compound, particles exceed the dimensions "
+                    "of Compound.box. There may be particles outside of the "
+                    "defined simulation box."
+                )
+        else:
+            self._box_bounds_cache = None
 
     def remove(self, objs_to_remove, reset_labels=False):
         """Remove children from the Compound cleanly.
@@ -1038,9 +1119,7 @@ class Compound:
             )
             if label is None:
                 if "Port" in child.name:
-                    label = next(
-                        key for key, x in self.labels.items() if id(x) == id(child)
-                    )
+                    label = children_list[id(child)][0]
                     if "port" in label:
                         label = "port[$]"
                 else:
@@ -1061,11 +1140,15 @@ class Compound:
     def _prune_ghost_ports(self):
         """Worker for remove(). Remove all ports whose anchor has been deleted."""
         all_ports_list = list(self.all_ports())
-        particles = set(self.particles())
+        if not all_ports_list:
+            return
+        particles = set(self._get_cached_particles(include_ports=False))
         for port in all_ports_list:
             if port.anchor not in particles:
                 self._remove(port)
-                port.parent.children.remove(port)
+                parent = port.parent
+                parent.children.remove(port)
+                parent._invalidate_particle_cache()
                 self._remove_references(port)
 
     def _collect_empty_ancestors(self, particles_to_remove):
@@ -1114,6 +1197,7 @@ class Compound:
         }
         for parent in affected_parents:
             parent.children = [c for c in parent.children if c not in parts_to_remove]
+            parent._invalidate_particle_cache()
 
     def _remove(self, removed_part, skip_bond_ports_for=None):
         """Worker for remove(). Remove a node and its incident bonds from the bond graph.
@@ -1121,8 +1205,12 @@ class Compound:
         When `skip_bond_ports_for` is provided, bonds whose other endpoint is also
         being removed in the same batch are dropped without creating temporary ports.
         """
-        bond_graph = self.root.bond_graph
-        if bond_graph is None or not bond_graph.has_node(removed_part):
+        bond_graph = self.root._bond_graph
+        if (
+            bond_graph is None
+            or bond_graph is False
+            or not bond_graph.has_node(removed_part)
+        ):
             return
         for neighbor in list(bond_graph.neighbors(removed_part)):
             if skip_bond_ports_for is None or neighbor not in skip_bond_ports_for:
@@ -1252,21 +1340,24 @@ class Compound:
         """
         if graph_depth <= 0 or not isinstance(graph_depth, int):
             raise ValueError("`graph_depth` must be an integer >= 1.")
-        if list(self.particles()) != [self]:
+        if self.children:
             raise MBuildError(
                 "The direct_bonds method can only "
                 "be used on compounds at the bottom of their hierarchy."
             )
         if not self.parent:
             return None
-        # Get all nodes within n edges (graph_depth=n) using BFS
-        top_ancestor = [i for i in self.ancestors()][-1]
+        top_ancestor = self.root
+        bond_graph = top_ancestor._bond_graph
+        if bond_graph is None or bond_graph is False or not bond_graph.has_node(self):
+            return set()
+        if graph_depth == 1:
+            return {n for n in bond_graph[self] if n is not self}
         neighbor_dict = nx.single_source_shortest_path_length(
-            top_ancestor.bond_graph, self, cutoff=graph_depth
+            bond_graph, self, cutoff=graph_depth
         )
         # Exclude the source node itself
-        all_neighbors = {n for n, depth in neighbor_dict.items() if depth > 0}
-        return all_neighbors
+        return {n for n, depth in neighbor_dict.items() if depth > 0}
 
     def bonds(self, return_bond_order=False):
         """Return all bonds in the Compound and sub-Compounds.
@@ -1288,11 +1379,13 @@ class Compound:
         bond_graph.edges_iter : Iterates over all edges in a BondGraph
         Compound.n_bonds : Returns the total number of bonds in the Compound and sub-Compounds
         """
-        if self.root.bond_graph:
-            if self.root == self:
-                return self.root.bond_graph.edges(data=return_bond_order)
+        root = self.root
+        bond_graph = root._bond_graph
+        if bond_graph and bond_graph is not False:
+            if root is self:
+                return bond_graph.edges(data=return_bond_order)
             else:
-                return self.root.bond_graph.subgraph(self.particles()).edges(
+                return bond_graph.subgraph(self._get_cached_particles()).edges(
                     data=return_bond_order
                 )
         else:
@@ -1317,8 +1410,8 @@ class Compound:
             )
         if not self.parent:
             return 0
-        bond_graph = self.root.bond_graph
-        if bond_graph is None or not bond_graph.has_node(self):
+        bond_graph = self.root._bond_graph
+        if bond_graph is None or bond_graph is False or not bond_graph.has_node(self):
             return 0
         neighbors = bond_graph[self]
         return len(neighbors) - (1 if self in neighbors else 0)
@@ -1332,12 +1425,18 @@ class Compound:
         int
             The number of bonds in the Compound
         """
-        if list(self.particles()) == [self]:
+        if not self.children:
             raise MBuildError(
                 "n_bonds cannot be used on Compounds "
                 "at the bottom of their hierarchy (particles). "
                 "Use n_direct_bonds instead."
             )
+        root = self.root
+        bond_graph = root._bond_graph
+        if bond_graph is None or bond_graph is False:
+            return 0
+        if root is self:
+            return bond_graph.number_of_edges()
         return sum(1 for _ in self.bonds())
 
     def add_bond(self, particle_pair, bond_order=None):
@@ -1485,6 +1584,8 @@ class Compound:
     def pos(self, value):
         if not self.children:
             self._pos = value
+            if self.parent is not None:
+                self.parent._invalidate_box_bounds_cache()
         else:
             raise MBuildError("Can't set position of Compound with children.")
 
@@ -1519,6 +1620,7 @@ class Compound:
         if self.port_particle and box is not None:
             raise ValueError("Ports cannot have a box")
         # Make sure the box is bigger than the bounding box
+        self._box_bounds_cache = None
         if box is not None and self._particles_exceed_box(box):
             logger.warning(
                 "Compound particles exceed the dimensions of Compound.box. "
@@ -1530,10 +1632,37 @@ class Compound:
     def _particles_exceed_box(self, box):
         """Return True if the compound's fractional span exceeds ``box``."""
         xyz = self.xyz
+        if xyz.shape[0] == 0:
+            self._box_bounds_cache = None
+            return False
+        inv_vectors = np.linalg.inv(box.vectors)
+        frac = xyz @ inv_vectors
+        frac_min = frac.min(axis=0)
+        frac_max = frac.max(axis=0)
+        self._box_bounds_cache = (box, inv_vectors, frac_min, frac_max)
         if xyz.shape[0] <= 1:
             return False
-        frac = np.linalg.solve(box.vectors.T, xyz.T).T
-        frac_span = frac.max(axis=0) - frac.min(axis=0)
+        return self._frac_span_exceeds_box(box, frac_min, frac_max)
+
+    def _check_box_after_add(self, new_child):
+        """Incrementally check box span in O(n_child) when bounds are cached."""
+        cache = self._box_bounds_cache
+        if cache is None or cache[0] is not self._box:
+            return self._particles_exceed_box(self._box)
+        box, inv_vectors, frac_min, frac_max = cache
+        child_xyz = new_child.xyz
+        if child_xyz.shape[0] == 0:
+            return False
+        child_frac = child_xyz @ inv_vectors
+        new_min = np.minimum(frac_min, child_frac.min(axis=0))
+        new_max = np.maximum(frac_max, child_frac.max(axis=0))
+        self._box_bounds_cache = (box, inv_vectors, new_min, new_max)
+        return self._frac_span_exceeds_box(box, new_min, new_max)
+
+    @staticmethod
+    def _frac_span_exceeds_box(box, frac_min, frac_max):
+        """Return True if ``frac_max - frac_min`` exceeds ``box`` dimensions."""
+        frac_span = frac_max - frac_min
         lengths = np.asarray(box.lengths, dtype=float)
         tol = 10.0 ** (-box.precision) + 1e-12 * lengths
         return bool(np.any(frac_span * lengths > lengths + tol))
@@ -1562,14 +1691,11 @@ class Compound:
             Array with the positions of all particles.
         """
         if not self.children:
-            pos = np.expand_dims(self._pos, axis=0)
-        else:
-            arr = np.fromiter(
-                itertools.chain.from_iterable(p.pos for p in self.particles()),
-                dtype=float,
-            )
-            pos = arr.reshape((-1, 3))
-        return pos
+            return np.expand_dims(self._pos, axis=0)
+        particles = self._get_cached_particles(include_ports=False)
+        if not particles:
+            return np.empty((0, 3), dtype=float)
+        return np.array([p._pos for p in particles], dtype=float)
 
     @property
     def xyz_with_ports(self):
@@ -1581,16 +1707,11 @@ class Compound:
             Array with the positions of all particles and ports.
         """
         if not self.children:
-            pos = self._pos
-        else:
-            arr = np.fromiter(
-                itertools.chain.from_iterable(
-                    p.pos for p in self.particles(include_ports=True)
-                ),
-                dtype=float,
-            )
-            pos = arr.reshape((-1, 3))
-        return pos
+            return self._pos
+        particles = self._get_cached_particles(include_ports=True)
+        if not particles:
+            return np.empty((0, 3), dtype=float)
+        return np.array([p._pos for p in particles], dtype=float)
 
     @xyz.setter
     def xyz(self, arrnx3):
@@ -1603,7 +1724,7 @@ class Compound:
         arrnx3 : np.ndarray, shape=(n,3), dtype=float
             The new particle positions
         """
-        arrnx3 = np.array(arrnx3)
+        arrnx3 = np.array(arrnx3, dtype=float)
         if not self.children:
             if not arrnx3.shape[0] == 1:
                 raise ValueError(
@@ -1612,14 +1733,15 @@ class Compound:
                 )
             self.pos = np.squeeze(arrnx3)
         else:
-            particles = list(self._particles(include_ports=False))
+            particles = self._get_cached_particles(include_ports=False)
             if len(particles) != len(arrnx3):
                 raise ValueError(
                     f"Trying to set {len(arrnx3)} coordinates on {self}, "
                     f"which has {len(particles)} particles."
                 )
             for atom, coords in zip(particles, arrnx3):
-                atom.pos = coords
+                atom._pos = coords
+            self._invalidate_box_bounds_cache()
 
     @xyz_with_ports.setter
     def xyz_with_ports(self, arrnx3):
@@ -1630,6 +1752,7 @@ class Compound:
         arrnx3 : np.ndarray, shape=(n,3), dtype=float
             The new particle positions
         """
+        arrnx3 = np.array(arrnx3, dtype=float)
         if not self.children:
             if not arrnx3.shape[0] == 1:
                 raise ValueError(
@@ -1638,14 +1761,15 @@ class Compound:
                 )
             self.pos = np.squeeze(arrnx3)
         else:
-            particles = list(self._particles(include_ports=True))
+            particles = self._get_cached_particles(include_ports=True)
             if len(particles) != len(arrnx3):
                 raise ValueError(
                     f"Trying to set {len(arrnx3)} coordinates on {self}, "
                     f"which has {len(particles)} particles and port particles."
                 )
             for atom, coords in zip(particles, arrnx3):
-                atom.pos = coords
+                atom._pos = coords
+            self._invalidate_box_bounds_cache()
 
     @property
     def center(self):
@@ -1674,16 +1798,18 @@ class Compound:
         if not self.parent:
             # This is the very top level, and hence have to be independent
             return True
-        elif not self.root.bond_graph.edges():
+        bond_graph = self.root._bond_graph
+        if bond_graph is None or bond_graph is False or not bond_graph.number_of_edges():
             # If there is no bond in the top level, then everything is independent
             return True
-        else:
-            # Cover the other cases
-            for particle in self.particles():
-                for neigh in nx.neighbors(self.root.bond_graph, particle):
-                    if neigh not in self.particles():
+        particles = self._get_cached_particles(include_ports=False)
+        particle_set = set(particles)
+        for particle in particles:
+            if bond_graph.has_node(particle):
+                for neigh in bond_graph[particle]:
+                    if neigh not in particle_set:
                         return False
-            return True
+        return True
 
     def check_for_overlap(
         self, excluded_bond_depth=0, minimum_distance=0.10, return_indices=True
@@ -1953,7 +2079,7 @@ class Compound:
         """
         # temporary list of components
         comp_list = []
-        comp_list_id = []
+        comp_list_id = set()
         connected_subgraph = self.root.bond_graph.connected_components()
         unbound_particles = []
         for molecule in connected_subgraph:
@@ -1978,8 +2104,7 @@ class Compound:
                 # this will also include any particles that are part of the
                 # Compound but are not bonded
 
-                pids = [id(p) for p in molecule_tag.particles()]
-                comp_list_id += pids
+                comp_list_id.update(id(p) for p in molecule_tag.particles())
         # loop over particles without bonds
         # if any of the particles exist in a compound
         # don't add them, as they already exist
@@ -2086,11 +2211,12 @@ class Compound:
             Reference coordinates to use for comparing how far anchor Particles
             have shifted.
         """
-        particles = list(self.particles())
+        particles = self._get_cached_particles(include_ports=False)
+        particle_idx = {p: i for i, p in enumerate(particles)}
         for port in self.all_ports():
             if port.anchor:
-                idx = particles.index(port.anchor)
-                shift = particles[idx].pos - initial_coordinates[idx]
+                idx = particle_idx[port.anchor]
+                shift = particles[idx]._pos - initial_coordinates[idx]
                 port.translate(shift)
 
     def _kick(self, seed=None):
@@ -2352,16 +2478,18 @@ class Compound:
             Dictionary with keys ``positions`` ``(N, 3) float64`` (nm),
             ``names`` (list of unique particle names), ``name_ids`` ``(N,) int32``,
             ``elements`` ``(N,) uint8`` (atomic number, 0 for CG or unset),
-            ``charges`` ``(N,) float32``, ``masses`` ``(N,) float32`` (amu or NaN),
+            ``charges`` ``(N,) float32``, ``formal_charges`` ``(N,) int8``,
+            ``masses`` ``(N,) float32`` (amu or NaN),
             ``bonds`` ``(E, 2) int32``, ``bond_orders`` ``(E,) float32``,
             and ``box`` (``mb.Box`` or ``None``).
         """
-        particles = list(self.particles(include_ports=include_ports))
+        particles = self._get_cached_particles(include_ports=include_ports)
         n = len(particles)
         positions = np.empty((n, 3), dtype=np.float64)
         name_ids = np.empty(n, dtype=np.int32)
         elements = np.zeros(n, dtype=np.uint8)
         charges = np.zeros(n, dtype=np.float32)
+        formal_charges = np.zeros(n, dtype=np.int8)
         masses = np.full(n, np.nan, dtype=np.float32)
 
         name_to_id = {}
@@ -2379,29 +2507,48 @@ class Compound:
                 names.append(pname)
             name_ids[i] = nid
 
-            el = p.element
+            el = p._element
             if el is not None:
                 z = getattr(el, "atomic_number", 0) or 0
                 if 0 < z < 256:
                     elements[i] = z
+
+            # Explicit particle mass (e.g. CG beads) overrides elemental mass.
+            pmass = p._mass
+            if pmass is not None:
+                masses[i] = float(pmass)
+            elif el is not None:
                 m = getattr(el, "mass", None)
                 if m is not None:
                     masses[i] = float(m)
 
-            if p.charge:
-                charges[i] = float(p.charge)
+            pcharge = p._charge
+            if pcharge:
+                charges[i] = float(pcharge)
+
+            pfcharge = p._formal_charge
+            if pfcharge:
+                formal_charges[i] = int(pfcharge)
 
         bond_pairs = []
         bond_orders = []
-        for bond in self.bonds(return_bond_order=True):
-            p1, p2 = bond[0], bond[1]
-            i1 = idx_map.get(p1)
-            i2 = idx_map.get(p2)
-            if i1 is not None and i2 is not None:
+        root = self.root
+        bond_graph = root._bond_graph
+        if bond_graph and bond_graph is not False and bond_graph.number_of_edges():
+            edge_iter = (
+                bond_graph.edges(data=True)
+                if root is self
+                else bond_graph.edges(particles, data=True)
+            )
+            for p1, p2, data in edge_iter:
+                i1 = idx_map.get(p1)
+                if i1 is None:
+                    continue
+                i2 = idx_map.get(p2)
+                if i2 is None:
+                    continue
                 bond_pairs.append((i1, i2))
-                raw_order = bond[2] if len(bond) > 2 else None
-                if isinstance(raw_order, dict):
-                    raw_order = raw_order.get("bond_order")
+                raw_order = data.get("bond_order") if isinstance(data, dict) else data
                 bond_orders.append(
                     np.nan if raw_order is None else float(raw_order)
                 )
@@ -2419,11 +2566,179 @@ class Compound:
             "name_ids": name_ids,
             "elements": elements,
             "charges": charges,
+            "formal_charges": formal_charges,
             "masses": masses,
             "bonds": bonds_arr,
             "bond_orders": orders_arr,
             "box": self.box,
         }
+
+    @classmethod
+    def from_arrays(cls, arrays, name="Compound", assign_labels=True):
+        """Construct a flat Compound directly from SoA NumPy arrays.
+
+        Inverse of :meth:`to_arrays`. All leaf particles share a single
+        contiguous ``(N, 3) float64`` coordinate buffer via row views, and
+        the bond graph is populated in one pass without throwaway per-atom
+        ``BondGraph`` instances.
+
+        Parameters
+        ----------
+        arrays : dict
+            Dictionary containing at least ``positions`` ``(N, 3)`` and
+            optionally ``names``, ``name_ids``, ``elements``, ``charges``,
+            ``formal_charges``, ``masses``, ``bonds``, ``bond_orders``,
+            and ``box``.
+        name : str, optional, default="Compound"
+            Name for the root Compound.
+        assign_labels : bool, optional, default=True
+            If True, populate ``labels`` with standard ``name[i]`` and
+            ``all-<name>s`` entries. Set to False for maximum bulk build
+            speed when label lookup is not needed.
+
+        Returns
+        -------
+        comp : mb.Compound
+            The constructed flat Compound.
+        """
+        positions = np.array(arrays["positions"], dtype=np.float64, copy=True)
+        if positions.ndim != 2 or positions.shape[1] != 3:
+            raise ValueError(
+                f"positions must have shape (N, 3); got {positions.shape}."
+            )
+        n = positions.shape[0]
+        names_table = arrays.get("names")
+        name_ids = arrays.get("name_ids")
+        elements = arrays.get("elements")
+        charges = arrays.get("charges")
+        formal_charges = arrays.get("formal_charges")
+        masses = arrays.get("masses")
+        bonds = arrays.get("bonds")
+        bond_orders = arrays.get("bond_orders")
+        box = arrays.get("box")
+
+        comp = cls(name=name)
+        if box is not None:
+            comp._box = box.copy() if hasattr(box, "copy") else box
+
+        if n == 0:
+            return comp
+
+        elem_cache = {}
+        particles = [None] * n
+        bg = BondGraph()
+
+        labels = comp.labels if assign_labels else None
+        all_lists = {} if assign_labels else None
+
+        name_ids_list = (
+            name_ids.tolist()
+            if names_table is not None and name_ids is not None
+            else None
+        )
+        elements_list = elements.tolist() if elements is not None else None
+        charges_list = charges.tolist() if charges is not None else None
+        formal_charges_list = (
+            formal_charges.tolist() if formal_charges is not None else None
+        )
+        masses_list = masses.tolist() if masses is not None else None
+
+        for i in range(n):
+            p = Compound.__new__(Compound)
+            pname = names_table[name_ids_list[i]] if name_ids_list is not None else "Particle"
+            p.name = pname
+            p._pos = positions[i]
+            p.parent = comp
+            p.children = []
+            p.labels = OrderedDict()
+            p.referrers = {comp} if assign_labels else set()
+            p._bond_graph = None
+            p._particles_cache = None
+            p._particles_with_ports_cache = None
+            p._box_bounds_cache = None
+            p.port_particle = False
+            p._box = None
+            p._periodicity = (False, False, False)
+            p._bond_tag = None
+            p._tag = None
+            p._hoomd_data = {}
+            p._residue_number = None
+            p._insertion_code = None
+            p._chain_id = None
+
+            el = None
+            if elements_list is not None:
+                z = elements_list[i]
+                if z > 0:
+                    el = elem_cache.get(z)
+                    if el is None:
+                        el = ele.element_from_atomic_number(z)
+                        elem_cache[z] = el
+            p._element = el
+
+            pmass = None
+            if masses_list is not None:
+                mval = masses_list[i]
+                if mval == mval:  # fast finite check (excludes NaN)
+                    if el is None or abs(mval - el.mass) > 1e-5 * max(1.0, abs(el.mass)):
+                        pmass = mval
+            p._mass = pmass
+
+            if charges_list is not None:
+                cval = charges_list[i]
+                p._charge = cval if cval != 0.0 else None
+            else:
+                p._charge = None
+
+            if formal_charges_list is not None:
+                fcval = formal_charges_list[i]
+                p._formal_charge = fcval if fcval != 0 else None
+            else:
+                p._formal_charge = None
+
+            particles[i] = p
+
+            if assign_labels:
+                all_key = "all-" + pname + "s"
+                lst = all_lists.get(all_key)
+                if lst is None:
+                    lst = []
+                    all_lists[all_key] = lst
+                    labels[all_key] = lst
+                idx_in_name = len(lst)
+                lst.append(p)
+                labels[f"{pname}[{idx_in_name}]"] = p
+
+        bg.add_nodes_from(particles)
+        comp.children = particles
+        comp._particles_cache = tuple(particles)
+        comp._particles_with_ports_cache = comp._particles_cache
+
+        if bonds is not None and len(bonds) > 0:
+            bonds_list = bonds.tolist() if hasattr(bonds, "tolist") else bonds
+            has_orders = bond_orders is not None and len(bond_orders) == len(bonds_list)
+            if has_orders:
+                orders_list = (
+                    bond_orders.tolist()
+                    if hasattr(bond_orders, "tolist")
+                    else bond_orders
+                )
+                bg.add_edges_from(
+                    (
+                        particles[i1],
+                        particles[i2],
+                        {"bond_order": raw_bo if raw_bo == raw_bo else 0.0},
+                    )
+                    for (i1, i2), raw_bo in zip(bonds_list, orders_list)
+                )
+            else:
+                bg.add_edges_from(
+                    (particles[i1], particles[i2], {"bond_order": 0.0})
+                    for i1, i2 in bonds_list
+                )
+
+        comp._bond_graph = bg
+        return comp
 
     def to_cgsmiles(self, fragname_map=None):
         """Write this coarse-grained Compound as a CGsmiles string.
@@ -2796,7 +3111,7 @@ class Compound:
     def __getitem__(self, selection):
         """Get item from Compound."""
         if isinstance(selection, int):
-            return list(self.particles())[selection]
+            return self._get_cached_particles(include_ports=False)[selection]
         if isinstance(selection, str):
             if selection not in self.labels:
                 raise MBuildError(f"{self.name}['{selection}'] does not exist.")
@@ -2869,7 +3184,10 @@ class Compound:
         newone.parent = None
         newone.labels = OrderedDict()
         newone.referrers = set()
-        newone.bond_graph = None
+        newone._bond_graph = None
+        newone._particles_cache = None
+        newone._particles_with_ports_cache = None
+        newone._box_bounds_cache = None
 
         # Add children to clone.
         if self.children:
