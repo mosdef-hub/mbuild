@@ -292,9 +292,7 @@ class TestCCDLibrary(BaseTest):
             BondTemplate,
             ResidueTemplate,
         )
-        from mbuild.formats import (
-            CCDLibrary as FormatsCCDLibrary,
-        )
+        from mbuild.formats import CCDLibrary as FormatsCCDLibrary
 
         assert FormatsCCDLibrary is CCDLibrary
         with pytest.raises(MBuildError, match="not in atoms"):
