@@ -21,7 +21,14 @@ from mbuild.box import Box
 from mbuild.exceptions import MBuildError
 from mbuild.formats.json_formats import compound_from_json, compound_to_json
 from mbuild.formats.mmcif import read_mmcif, write_mmcif
-from mbuild.formats.pdb import read_pdb, write_pdb
+from mbuild.formats.pdb import (
+    STANDARD_RESIDUES,
+    _find_chain,
+    _find_residue,
+    _insertion_code,
+    read_pdb,
+    write_pdb,
+)
 from mbuild.utils.io import import_, is_available
 
 logger = logging.getLogger(__name__)
@@ -1819,6 +1826,27 @@ def to_pybel(
     return pybelmol
 
 
+def _pdb_residue_info(particle, serial_number, chem):
+    """Build RDKit AtomPDBResidueInfo for a particle in a numbered residue.
+
+    Returns None when neither the particle nor any ancestor sets
+    ``residue_number``.
+    """
+    residue = _find_residue(particle, ())
+    if residue is None:
+        return None
+    chain = _find_chain(particle)
+    return chem.AtomPDBResidueInfo(
+        atomName=particle.name or "",
+        serialNumber=serial_number,
+        residueName=residue.name or "",
+        residueNumber=residue.residue_number,
+        chainId=chain.chain_id if chain is not None else "",
+        insertionCode=_insertion_code(residue),
+        isHeteroAtom=residue.name not in STANDARD_RESIDUES,
+    )
+
+
 def to_rdkit(compound, embed=False):
     """Create an RDKit RWMol from an mBuild Compound.
 
@@ -1837,8 +1865,11 @@ def to_rdkit(compound, embed=False):
     Notes
     -----
     The formal charge of each particle is set on its RDKit atom when it is
-    not None. The particle positions are added as a conformer, in Angstroms,
-    unless ``embed`` is True, in which case RDKit replaces them.
+    not None. When a particle or an ancestor has ``residue_number`` set, an
+    ``rdkit.Chem.AtomPDBResidueInfo`` is attached with the atom name, residue
+    name, residue number, chain ID, insertion code, and heteroatom flag. The
+    particle positions are added as a conformer, in Angstroms, unless
+    ``embed`` is True, in which case RDKit replaces them.
     """
     rdkit = import_("rdkit")  # noqa: F841
     from rdkit import Chem
@@ -1869,13 +1900,16 @@ def to_rdkit(compound, embed=False):
         0.0: Chem.BondType.UNSPECIFIED,
     }
 
-    for particle in compound.particles():
+    for particle, index in p_dict.items():
         temp_atom = Chem.Atom(particle.element.atomic_number)
         # this next line is necessary to prevent rdkit from adding hydrogens
         # this will also set the label to be the element with particle index
-        temp_atom.SetProp("atomLabel", f"{temp_atom.GetSymbol()}:{p_dict[particle]}")
+        temp_atom.SetProp("atomLabel", f"{temp_atom.GetSymbol()}:{index}")
         if particle.formal_charge is not None:
             temp_atom.SetFormalCharge(particle.formal_charge)
+        residue_info = _pdb_residue_info(particle, index + 1, Chem)
+        if residue_info is not None:
+            temp_atom.SetMonomerInfo(residue_info)
 
         temp_mol.AddAtom(temp_atom)
 
