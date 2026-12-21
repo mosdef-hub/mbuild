@@ -237,6 +237,136 @@ class TestCompound(BaseTest):
         with pytest.raises(MBuildError):
             comp.to_rdkit()
 
+    @pytest.mark.skipif(not has_rdkit, reason="RDKit is not installed")
+    def test_to_rdkit_unlabeled_has_no_residue_info(self, methane):
+        rdmol = methane.to_rdkit()
+        assert all(atom.GetPDBResidueInfo() is None for atom in rdmol.GetAtoms())
+
+    @pytest.mark.skipif(not has_rdkit, reason="RDKit is not installed")
+    def test_to_rdkit_pdb_residue_info_multichain_and_insertion_code(self):
+        system = mb.Compound(name="protein")
+
+        chain_a = mb.Compound(name="chain_A")
+        chain_a.chain_id = "A"
+
+        ala_a = mb.Compound(name="ALA")
+        ala_a.residue_number = 5
+        ala_a.add(mb.Compound(name="N", element="N", pos=[0.0, 0.0, 0.0]))
+        ala_a.add(mb.Compound(name="CA", element="C", pos=[0.145, 0.0, 0.0]))
+        chain_a.add(ala_a)
+
+        gly_a = mb.Compound(name="GLY")
+        gly_a.residue_number = 5
+        gly_a.insertion_code = "A"
+        gly_a.add(mb.Compound(name="N", element="N", pos=[0.3, 0.0, 0.0]))
+        chain_a.add(gly_a)
+
+        water_a = mb.Compound(name="HOH")
+        water_a.residue_number = 101
+        water_a.add(mb.Compound(name="O", element="O", pos=[0.6, 0.0, 0.0]))
+        chain_a.add(water_a)
+
+        chain_b = mb.Compound(name="chain_B")
+        chain_b.chain_id = "B"
+
+        ala_b = mb.Compound(name="ALA")
+        ala_b.residue_number = 5
+        ala_b.add(mb.Compound(name="CA", element="C", pos=[0.0, 0.5, 0.0]))
+        chain_b.add(ala_b)
+
+        system.add([chain_a, chain_b])
+
+        rdmol = system.to_rdkit()
+        records = []
+        for atom in rdmol.GetAtoms():
+            info = atom.GetPDBResidueInfo()
+            assert info is not None
+            records.append(
+                (
+                    info.GetSerialNumber(),
+                    info.GetName(),
+                    info.GetResidueName(),
+                    info.GetResidueNumber(),
+                    info.GetChainId(),
+                    info.GetInsertionCode(),
+                    info.GetIsHeteroAtom(),
+                )
+            )
+
+        assert records == [
+            (1, "N", "ALA", 5, "A", "", False),
+            (2, "CA", "ALA", 5, "A", "", False),
+            (3, "N", "GLY", 5, "A", "A", False),
+            (4, "O", "HOH", 101, "A", "", True),
+            (5, "CA", "ALA", 5, "B", "", False),
+        ]
+
+    @pytest.mark.skipif(not has_rdkit, reason="RDKit is not installed")
+    def test_to_rdkit_pdb_residue_info_no_chain_and_particle_owner(self):
+        res = mb.Compound(name="LIG")
+        res.residue_number = 42
+        res.add(mb.Compound(name="C1", element="C", pos=[0.0, 0.0, 0.0]))
+
+        ion = mb.Compound(name="ZN", element="Zn", pos=[0.5, 0.0, 0.0])
+        ion.residue_number = 200
+        ion.chain_id = "C"
+
+        system = mb.Compound(name="complex")
+        system.add([res, ion])
+
+        rdmol = system.to_rdkit()
+        lig_info = rdmol.GetAtomWithIdx(0).GetPDBResidueInfo()
+        assert lig_info.GetName() == "C1"
+        assert lig_info.GetResidueName() == "LIG"
+        assert lig_info.GetResidueNumber() == 42
+        assert lig_info.GetChainId() == ""
+        assert lig_info.GetInsertionCode() == ""
+        assert lig_info.GetIsHeteroAtom() is True
+
+        ion_info = rdmol.GetAtomWithIdx(1).GetPDBResidueInfo()
+        assert ion_info.GetName() == "ZN"
+        assert ion_info.GetResidueName() == "ZN"
+        assert ion_info.GetResidueNumber() == 200
+        assert ion_info.GetChainId() == "C"
+        assert ion_info.GetInsertionCode() == ""
+        assert ion_info.GetIsHeteroAtom() is True
+
+    @pytest.mark.skipif(not has_rdkit, reason="RDKit is not installed")
+    @pytest.mark.parametrize(
+        "resname,smiles,expected_charge",
+        [
+            ("ALA", "C[C@@H]([NH3+])C(=O)[O-]", 0),
+            ("LYS", "N[C@@H](CCCC[NH3+])C(=O)O", 1),
+            ("ASP", "N[C@@H](CC(=O)[O-])C(=O)O", -1),
+        ],
+    )
+    def test_to_rdkit_charged_residue_sanitizes_without_implicit_hs(
+        self, resname, smiles, expected_charge
+    ):
+        from rdkit import Chem
+
+        residue = mb.load(smiles, smiles=True, backend="rdkit")
+        residue.name = resname
+        residue.residue_number = 7
+        chain = mb.Compound(name="chain_A")
+        chain.chain_id = "A"
+        chain.add(residue)
+
+        rdmol = chain.to_rdkit()
+        Chem.SanitizeMol(rdmol)
+
+        assert all(atom.GetNumImplicitHs() == 0 for atom in rdmol.GetAtoms())
+        assert (
+            sum(atom.GetFormalCharge() for atom in rdmol.GetAtoms()) == expected_charge
+        )
+        for atom in rdmol.GetAtoms():
+            info = atom.GetPDBResidueInfo()
+            assert info is not None
+            assert info.GetResidueName() == resname
+            assert info.GetResidueNumber() == 7
+            assert info.GetChainId() == "A"
+            assert info.GetIsHeteroAtom() is False
+
     def test_n_direct_bonds_parent(self, ethane):
         with pytest.raises(MBuildError):
             _ = ethane.n_direct_bonds
