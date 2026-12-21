@@ -177,6 +177,15 @@ class TestPacking(BaseTest):
         assert np.min(filled.xyz[:, 0]) >= 0
         assert np.max(filled.xyz[:, 2]) <= 4
 
+    def test_fill_region_edge_both_sides(self, h2o):
+        edge = 0.3
+        filled = mb.fill_region(
+            h2o, n_compounds=30, region=[[1, 1, 1, 3, 3, 3]], edge=edge, seed=1
+        )
+        # PACKMOL can violate constraints by up to ~0.01 Å
+        assert np.min(filled.xyz) >= 1 + edge - 2e-3
+        assert np.max(filled.xyz) <= 3 - edge + 2e-3
+
     def test_fill_region_multiple(self, ethane, h2o):
         box1 = mb.Box(lengths=[2, 2, 2], angles=[90.0, 90.0, 90.0])
         box2 = mb.Box(lengths=[2, 2, 2], angles=[90.0, 90.0, 90.0])

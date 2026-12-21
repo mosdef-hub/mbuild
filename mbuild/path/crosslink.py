@@ -14,6 +14,7 @@ from scipy.spatial.transform import Rotation
 from mbuild.exceptions import PathConvergenceError
 from mbuild.path.constraints import CuboidConstraint
 from mbuild.path.path_utils import check_path
+from mbuild.utils.periodic import minimum_image, periodic_axes, wrap
 
 
 class CrosslinkerGeometry:
@@ -473,10 +474,11 @@ def crosslink(
         )  # i.e. [0,0] means only one unique bonding site
     if crosslinkKey not in (0, 1):
         raise NotImplementedError(
-            "Have not implemented crosslinking for CrosslinkerGeometry with > 1 connection points. "
+            "Crosslinking for CrosslinkerGeometry with > 1 connection points has not been implemented yet. "
             "In the future, more candidatesGenerator functions will be used to handle placement "
             "on a case by case basis."
         )
+    candidatesGenerator = direct_crosslink if crosslinkKey == 0 else one_site_crosslink
     if isinstance(crosslink_bond_length, (float, int)) and crosslinker is not None:
         crosslink_bond_lengthList = [crosslink_bond_length] * len(
             crosslinker.connection_sites
@@ -513,38 +515,18 @@ def crosslink(
                 f"after placing {n_placed}/{n_crosslinks} crosslinks."
             )
 
-        if crosslinkKey == 0:
-            candidatesGenerator = direct_crosslink
-            generator_kwargs = {
-                "coords": path.coordinates,
-                "backbone_sites": backbone_sitesArray,
-                "crosslink_bond_lengthList": crosslink_bond_lengthList,
-                "bond_tolerance": tolerance,
-                "rng": rng,
-                "bond_graph": backbone_graph,
-                "minimum_intrachain_depth": minimum_intrachain_depth,
-                "box": box,
-            }
-        elif crosslinkKey == 1:
-            candidatesGenerator = one_site_crosslink
-            generator_kwargs = {
-                "coords": path.coordinates,
-                "backbone_sites": backbone_sitesArray,
-                "crosslink_bond_lengthList": crosslink_bond_lengthList,
-                "bond_tolerance": tolerance,
-                "rng": rng,
-                "bond_graph": backbone_graph,
-                "minimum_intrachain_depth": minimum_intrachain_depth,
-                "box": box,
-            }
-        elif crosslinkKey == 2:
-            raise ValueError(f"Unsupported for {crosslinker} as of now.")
-        else:
-            candidatesGenerator = None  # 3 sites and more.
-
         # validate generated sites
         crosslinker_pos = None  # stays None if we never generate viable candidates
-        for candidate in candidatesGenerator(**generator_kwargs):
+        for candidate in candidatesGenerator(
+            coords=path.coordinates,
+            backbone_sites=backbone_sitesArray,
+            crosslink_bond_lengthList=crosslink_bond_lengthList,
+            bond_tolerance=tolerance,
+            rng=rng,
+            bond_graph=backbone_graph,
+            minimum_intrachain_depth=minimum_intrachain_depth,
+            box=box,
+        ):
             if crosslinkKey == 0:
                 crosslinker_pos = _verify_direct_bond(
                     candidate,
@@ -624,11 +606,6 @@ def crosslink(
     return path
 
 
-# =============================================================================
-# General crosslink functions
-# =============================================================================
-
-
 def _filter_initial_backbones(path, backbone_name, backbone_degree):
     """Return a dict of valid backbone sites in path, mapped to their current degree.
 
@@ -699,6 +676,7 @@ def _filter_initial_backbones(path, backbone_name, backbone_degree):
 
 
 def _normalize_degree_range(backbone_degree):
+    """Return backbone_degree as (min, max). A single int is treated as (0, int)."""
     if isinstance(backbone_degree, (int, np.integer)):
         return 0, int(backbone_degree)
     min_deg, max_deg = backbone_degree
@@ -775,18 +753,9 @@ def _insert_crosslinker(
     -------
     None
     """
-    box_center = box.center
-
     # Wrap final positions into the box one more time as a safety net.
     if any(box.pbc):
-        mask = box.pbc & ~np.isinf(box.box_lengths)
-        if np.any(mask):
-            shifted = (crosslinker_pos - box_center).astype(np.float32)
-            wrapped = box.wrap(shifted)  # TODO: Add a cuboid wrap function
-            # Apply mask to dimensions (axis 1), not particles (axis 0)
-            crosslinker_pos[:, mask] = (wrapped[:, mask] + box_center[mask]).astype(
-                np.float32
-            )
+        crosslinker_pos[:] = box.wrap(crosslinker_pos)
 
     previous_n_nodes = len(path)
     path.add_path(crosslinker, crosslinker_pos)
@@ -794,11 +763,6 @@ def _insert_crosslinker(
         path.bond_graph.add_edge(
             previous_n_nodes + clink_site, backbone_site, crosslink=True
         )
-
-
-# =============================================================================
-# Direct Crosslinking (backbone to backbone)
-# =============================================================================
 
 
 def direct_crosslink(
@@ -811,7 +775,38 @@ def direct_crosslink(
     bond_graph=None,
     minimum_intrachain_depth=2,
 ):
-    """Yield candidate backbone site pairs for a direct crosslink bond."""
+    """Yield pairs of backbone sites that could be bonded directly to each other.
+
+    Backbone sites are visited in random order. For each one, every other
+    backbone site whose distance is within ``bond_tolerance`` of the bond
+    length is yielded as a candidate partner. The pairs are not checked for
+    overlaps. ``crosslink`` does that before accepting one.
+
+    Parameters
+    ----------
+    coords : np.ndarray, shape (N, 3)
+        Coordinates of every site in the path.
+    backbone_sites : np.ndarray of int
+        Indices of the sites that can be crosslinked.
+    crosslink_bond_lengthList : list of float
+        Target bond length (nm). Only the first entry is used.
+    bond_tolerance : float
+        Fractional tolerance on the bond length (0.1 = ±10%).
+    rng : numpy.random.Generator
+        Random number generator used to shuffle the backbone sites.
+    box : CuboidConstraint
+        Box that sets the periodic boundaries.
+    bond_graph : networkx.Graph, optional
+        Bond graph of the backbone. If given, sites within
+        ``minimum_intrachain_depth`` bonds of a site are not paired with it.
+    minimum_intrachain_depth : int, default 2
+        Number of bonds along the chain within which sites are excluded.
+
+    Yields
+    ------
+    tuple of (int, int)
+        Indices of the two backbone sites.
+    """
     box_center = box.center
     shifted_coords32 = (coords - box_center).astype(np.float32)
 
@@ -865,16 +860,11 @@ def _verify_direct_bond(
     box_lengths = box.box_lengths
 
     p1, p2 = coords[list(candidate)]
-    d = np.linalg.norm(_minimum_image(p2 - p1, pbc, box_lengths))
+    d = np.linalg.norm(minimum_image(p2 - p1, box_lengths, pbc))
 
     if bond_length * (1 - tolerance) <= d <= bond_length * (1 + tolerance):
         return d
     return False
-
-
-# =============================================================================
-# One-Site Crosslinker
-# =============================================================================
 
 
 def one_site_crosslink(
@@ -887,7 +877,19 @@ def one_site_crosslink(
     bond_graph=None,
     minimum_intrachain_depth=2,
 ):
-    """Yield candidate backbone site pairs for a one-site crosslink."""
+    """Yield pairs of backbone sites that could share a single crosslinker site.
+
+    Works like ``direct_crosslink`` and takes the same parameters. The
+    difference is the search radius. Two sites are paired if they are close
+    enough for one crosslinker site to bond to both, which is within twice the
+    bond length, or the sum of both bond lengths if two are given. Where the
+    crosslinker goes is decided later by ``crosslink``.
+
+    Yields
+    ------
+    tuple of (int, int)
+        Indices of the two backbone sites.
+    """
     box_center = box.center
     if len(crosslink_bond_lengthList) == 1:
         r_max = 2 * crosslink_bond_lengthList[0] * (1 + bond_tolerance)
@@ -1001,8 +1003,7 @@ def _verify_one_site_bond(
             ):
                 continue
             if any(pbc):
-                shifted = (transformed - box_center).astype(np.float32)
-                newly_transformed = box.wrap(shifted).astype(np.float32) + box_center
+                newly_transformed = box.wrap(transformed).astype(np.float32)
                 nan_mask = ~np.isnan(newly_transformed)
                 transformed[nan_mask] = newly_transformed[nan_mask]
                 connection_pos = transformed[connection_node]
@@ -1043,7 +1044,7 @@ def _solve_two_bond_positions(p1, p2, r1, r2, tolerance, pbc, box_lengths, n_sam
     difference, since p1 and p2 may in fact be closer across a periodic
     face than their unwrapped coordinates suggest.
     """
-    diff = _minimum_image(p2 - p1, pbc, box_lengths)
+    diff = minimum_image(p2 - p1, box_lengths, pbc)
     d = np.linalg.norm(diff)
     if d < 1e-12:
         return None
@@ -1097,14 +1098,19 @@ def _solve_two_bond_positions(p1, p2, r1, r2, tolerance, pbc, box_lengths, n_sam
 
 
 def _connection_bond_ok(position, p1, p2, r1, r2, tolerance, pbc, box_lengths):
-    d1 = np.linalg.norm(_minimum_image(position - p1, pbc, box_lengths))
-    d2 = np.linalg.norm(_minimum_image(position - p2, pbc, box_lengths))
+    """Return True if position is within tolerance of r1 from p1 and r2 from p2.
+
+    Distances use the minimum image. tolerance is fractional.
+    """
+    d1 = np.linalg.norm(minimum_image(position - p1, box_lengths, pbc))
+    d2 = np.linalg.norm(minimum_image(position - p2, box_lengths, pbc))
     return r1 * (1 - tolerance) <= d1 <= r1 * (1 + tolerance) and r2 * (
         1 - tolerance
     ) <= d2 <= r2 * (1 + tolerance)
 
 
 def _check_all_overlap(points, existing_points, radius, pbc, box_lengths):
+    """Return True if none of points overlap existing_points within radius."""
     for p in points:
         if not check_path(
             existing_points,
@@ -1116,44 +1122,6 @@ def _check_all_overlap(points, existing_points, radius, pbc, box_lengths):
         ):
             return False
     return True
-
-
-# =============================================================================
-# Two-Site Crosslinker
-# =============================================================================
-
-
-def two_site_crosslink():
-    """Crosslinking where backbones bond to two different crosslinker sites."""
-
-
-# =============================================================================
-# Periodic and neighbor utilities
-# =============================================================================
-
-
-def _minimum_image(diff, pbc, box_lengths):
-    """Apply minimum-image convention to displacement vector(s) along
-    periodic axes. Same convention as `check_path`'s inline wrap, kept
-    as a shared helper so every distance calc here is consistent with it.
-
-    Parameters
-    ----------
-    diff : np.ndarray (..., 3)
-        Displacement vector(s), e.g. point - reference.
-    pbc : np.ndarray (3,) bool
-    box_lengths : np.ndarray (3,) float
-
-    Returns
-    -------
-    np.ndarray, same shape as diff
-    """
-    diff = np.array(diff, dtype=float, copy=True)
-    for axis in range(3):
-        if pbc[axis] and not np.isinf(box_lengths[axis]):
-            length = box_lengths[axis]
-            diff[..., axis] -= np.round(diff[..., axis] / length) * length
-    return diff
 
 
 def _find_neighbors(coords, box, origin_idx, r_max, r_min=0.0):
@@ -1174,25 +1142,16 @@ def _find_neighbors(coords, box, origin_idx, r_max, r_min=0.0):
     np.ndarray of int  –  indices into `coords`.
     """
 
-    periodic = box.pbc
-    Ls = box.box_lengths
-    boxsize = np.where(periodic & np.isfinite(Ls) & (Ls > 0), Ls, 0.0)
-
-    pts = np.asarray(coords, dtype=np.float64).copy()
-    for ax in range(3):  # cKDTree needs periodic coords in [0, L)
-        if boxsize[ax] > 0:
-            pts[:, ax] = np.mod(pts[:, ax], boxsize[ax])
-            pts[pts[:, ax] >= boxsize[ax], ax] = 0.0  # np.mod can return exactly L
-
-    tree = cKDTree(pts, boxsize=boxsize if np.any(boxsize > 0) else None)
+    box_lengths = box.box_lengths
+    pbc = periodic_axes(box_lengths, box.pbc)
+    # cKDTree needs periodic coords in [0, L)
+    pts = wrap(np.asarray(coords, dtype=np.float64), box_lengths, pbc=pbc)
+    tree = cKDTree(pts, boxsize=np.where(pbc, box_lengths, 0.0) if pbc.any() else None)
     raw = np.asarray(tree.query_ball_point(pts[origin_idx], r=r_max), dtype=np.intp)
     if raw.size == 0:
         return np.empty(0, dtype=np.intp)
 
-    d = pts[raw] - pts[origin_idx]
-    for ax in range(3):
-        if boxsize[ax] > 0:
-            d[:, ax] -= np.round(d[:, ax] / boxsize[ax]) * boxsize[ax]
+    d = minimum_image(pts[raw] - pts[origin_idx], box_lengths, pbc)
     dists = np.linalg.norm(d, axis=1)
 
     keep = (raw != origin_idx) & (dists >= r_min)

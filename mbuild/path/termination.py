@@ -5,6 +5,7 @@ import time
 import numpy as np
 
 from mbuild.path.path_utils import target_sq_distances
+from mbuild.utils.periodic import minimum_image
 
 
 class Termination:
@@ -56,6 +57,26 @@ class Termination:
             i.state = None
 
     def is_met(self, coordinates, names):
+        """Check whether the walk should stop.
+
+        This is called automatically after each step of
+        ``hard_sphere_random_walk``. Returns True if every target terminator is met, or if any safeguard
+        terminator is met. ``self.success`` is set to True only in the first
+        case.
+
+        Parameters
+        ----------
+        coordinates : np.ndarray (N,3)
+            Coordinates of every accepted site in the path, including sites
+            from earlier walks.
+        names : np.ndarray (N,)
+            Names of the sites in ``coordinates``.
+
+        Returns
+        -------
+        bool
+            True if the walk should stop.
+        """
         # Check required criteria first
         if all(i.is_met(coordinates, names) for i in self.is_target):
             self.success = True
@@ -111,8 +132,45 @@ class Terminator:
         self.state = state
 
     def is_met(self, coordinates, names):
-        """Implemented in sub classes of Terminator."""
+        """Check whether this condition has been reached.
+
+        This is called automatically by ``Termination.is_met`` after each
+        step of ``hard_sphere_random_walk``, so there is usually no need to
+        call it directly. Subclasses must implement it and should set ``self._is_met`` when the
+        condition is reached, since ``Termination.summarize`` reports it.
+
+        Parameters
+        ----------
+        coordinates : np.ndarray (N,3)
+            Coordinates of every accepted site in the path, including sites
+            from earlier walks.
+        names : np.ndarray (N,)
+            Names of the sites in ``coordinates``.
+
+        Returns
+        -------
+        bool
+            True if the condition has been reached.
+        """
         raise NotImplementedError
+
+    def _walk_coordinates(self, coordinates):
+        """Return the sites placed by the current walk, unwrapped across periodic axes.
+
+        ``coordinates`` holds every site of the path, including sites from earlier
+        walks. Consecutive sites are assumed bonded, so each bond is taken at its
+        minimum image.
+        """
+        if self.state is None:
+            return coordinates
+        walk = coordinates[self.state.init_count :]
+        pbc = self.state.pbc
+        if len(walk) < 2 or not np.any(pbc):
+            return walk
+        bonds = minimum_image(
+            np.diff(walk.astype(np.float64), axis=0), self.state.box_lengths, pbc
+        )
+        return np.concatenate((walk[:1], walk[0] + np.cumsum(bonds, axis=0)))
 
 
 class NumSites(Terminator):
@@ -253,34 +311,6 @@ class WithinCoordinate(Terminator):
         return False
 
 
-class PairDistance(Terminator):
-    """A terminator that triggers after a successful step is within a cutoff distance to a certain site type.
-
-    Parameters
-    ----------
-    distance : float, required
-        A cutoff distance (nm) from the target sites.
-    pair_type : str or list of str, optional
-        The name of the site type(s) to consider in distance calculations
-    is_target : bool, default True
-        If `True`, this terminator represents a target condition that the walk
-        is attempting to reach. Triggering a target condition indicates
-        successful completion of the walk. If `False`, the terminator represents
-        a safeguard that limits execution (e.g., maximum attempts or wall time);
-        triggering a safeguard causes the walk to stop without being considered
-        successful.
-
-    """
-
-    def __init__(self, distance, pair_type=None, is_target=True):
-        self.distance = float(distance)
-        self.pair_type = pair_type
-        super().__init__(is_target)
-
-    def is_met(self, coordinates, names):
-        raise NotImplementedError
-
-
 class RadiusOfGyration(Terminator):
     """A terminator that triggers after reaching a maximum target square radius of gyration.
 
@@ -300,9 +330,10 @@ class RadiusOfGyration(Terminator):
 
     Notes
     -----
-    This termination event will trigger once the coordinates Rg^2 is >= Rg^2 target.
+    This termination event will trigger once the walk's Rg^2 is >= Rg^2 target.
     It is possible that the final squared radius of gyration is larger than the
-    target.
+    target. Only sites placed by the current walk are included, unwrapped across
+    periodic boundaries.
 
     """
 
@@ -312,12 +343,11 @@ class RadiusOfGyration(Terminator):
         super().__init__(is_target)
 
     def is_met(self, coordinates, names):
-        # Enforce at least 2 sites
-        n = self.state.count - self.state.init_count
-        if n < 2:
+        walk = self._walk_coordinates(coordinates)
+        if len(walk) < 2:
             return False
-        center = coordinates.mean(axis=0)
-        diffs = coordinates - center
+        center = walk.mean(axis=0)
+        diffs = walk - center
         rg2 = np.mean(np.sum(diffs * diffs, axis=1))
         if rg2 >= self.rg - self.tolerance:
             self._is_met = True
@@ -326,14 +356,15 @@ class RadiusOfGyration(Terminator):
 
 
 class ContourLength(Terminator):
-    """A terminator that triggers after reaching a maximum contour length.
+    """A terminator that triggers once the walk's contour length reaches a target.
 
     Parameters
     ----------
     length : float, required
         The target contour length in units of nm.
     tolerance : float, default 0.01
-        The allowable tolerance relative to the target. In units of nm.
+        Triggers once the contour length is at least ``length - tolerance``.
+        In units of nm.
     is_target : bool, default True
         If `True`, this terminator represents a target condition that the walk
         is attempting to reach. Triggering a target condition indicates
@@ -350,13 +381,12 @@ class ContourLength(Terminator):
         super().__init__(is_target)
 
     def is_met(self, coordinates, names):
-        # Enforce at least 2 sites
-        n = self.state.count - self.state.init_count
-        if (
-            self.length - self.tolerance
-            <= n * self.state.bond_length
-            <= self.length + self.tolerance
-        ):
+        if self.state is None:
+            return False
+        n_bonds = self.state.count - self.state.init_count - 1
+        if self.state.attaches_to_path and self.state.attach_index >= 0:
+            n_bonds += 1  # bond from the attach site to the walk's first site
+        if n_bonds * self.state.bond_length >= self.length - self.tolerance:
             self._is_met = True
             return True
         return False
@@ -381,9 +411,10 @@ class EndToEndDistance(Terminator):
 
     Notes
     -----
-    This termination event will trigger once the coordinates Re is >= target Re.
+    This termination event will trigger once the walk's Re is >= target Re.
     It is possible that the final end-to-end distance is larger than the
-    target.
+    target. Re is measured between the first and last sites of the current walk,
+    unwrapped across periodic boundaries.
 
     """
 
@@ -393,13 +424,10 @@ class EndToEndDistance(Terminator):
         super().__init__(is_target)
 
     def is_met(self, coordinates, names):
-        # Enforce at least 2 sites
-        n = self.state.count - self.state.init_count
-        if n < 2:
+        walk = self._walk_coordinates(coordinates)
+        if len(walk) < 2:
             return False
-        first_site = coordinates[0]
-        last_site = coordinates[-1]
-        if np.linalg.norm(last_site - first_site) >= self.distance - self.tolerance:
+        if np.linalg.norm(walk[-1] - walk[0]) >= self.distance - self.tolerance:
             self._is_met = True
             return True
         return False

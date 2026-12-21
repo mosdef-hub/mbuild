@@ -64,6 +64,22 @@ class TestPaths(BaseTest):
         for edge1, edge2 in zip(path.bond_graph.edges(), compound.bond_graph.edges()):
             assert edge1[0] == compound.get_child_indices(edge2[0])[0]
 
+    def test_to_mol2_from_coordinates(self):
+        """Paths built from coordinates alone have no node names in the graph."""
+        path = Path(coordinates=np.arange(9.0).reshape(3, 3), bead_name="_B")
+        path.form_linear_bond_graph()
+        lines = path.to_mol2().splitlines()
+        atoms = lines[lines.index("@<TRIPOS>ATOM") + 1 : lines.index("@<TRIPOS>BOND")]
+        assert [line.split()[1] for line in atoms if line] == ["_B", "_B", "_B"]
+
+    def test_to_mol2_writes_file(self):
+        path = straight_line(spacing=0.15, N=4, bead_name="_C")
+        mol2 = path.to_mol2(filename="path.mol2")
+        with open("path.mol2") as f:
+            assert f.read() == mol2 + "\n"
+        lines = mol2.splitlines()
+        assert lines[2].split()[:2] == ["4", "3"]
+
     def test_straight_line(self):
         path = Path()  # works with empty path
         straight_line(path=path, spacing=0.20, N=5, direction=(1, 0, 0))
@@ -225,7 +241,9 @@ class TestPaths(BaseTest):
         path1 = Path(coordinates=coords)
         path2 = Path(coordinates=coords)
         path3 = path1 + path2
-        assert path3 == path1 + path2
+        assert len(path3) == len(path1) + len(path2)
+        assert path3.bond_graph.number_of_nodes() == len(path3)
+        assert np.array_equal(path3.beads, np.concatenate((path1.beads, path2.beads)))
         assert np.allclose(
             path3.coordinates, np.concatenate((path1.coordinates, path2.coordinates))
         )
@@ -242,6 +260,18 @@ class TestPaths(BaseTest):
         assert set(path.bond_graph.edges()) == {(0, 1)}
         assert np.allclose(
             path.coordinates, np.array([[0, 0, 0], [1, 0, 0], [4, 0, 0]])
+        )
+
+    def test_remove_trailing_nodes(self):
+        path = straight_line(spacing=1, N=6, direction=(1, 0, 0))
+        path.remove_nodes(range(3, 6))
+
+        assert len(path) == 3
+        assert len(path.beads) == 3
+        assert list(path.bond_graph.nodes) == [0, 1, 2]
+        assert set(path.bond_graph.edges()) == {(0, 1), (1, 2)}
+        assert np.allclose(
+            path.coordinates, np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0]])
         )
 
 
@@ -720,6 +750,26 @@ class TestRandomWalk(BaseTest):
         assert len(path1.coordinates) == len(path2.coordinates)
         assert np.allclose(path1.coordinates, path2.coordinates, atol=1e-6)
 
+    @pytest.mark.parametrize(
+        "constraint",
+        [
+            CuboidConstraint(Lx=6, Ly=6, Lz=6),
+            SphereConstraint(center=(0, 0, 0), radius=3),
+            CylinderConstraint(radius=3, height=6),
+        ],
+    )
+    def test_sample_candidates_fewer_points_than_k(self, constraint):
+        points = np.array([[0.5, 0.5, 0.5], [1.0, 1.0, 1.0]])
+        candidates = constraint.sample_candidates(
+            points, n_candidates=100, buffer=0.1, k=10, rng=np.random.default_rng(3)
+        )
+        assert candidates.shape == (100, 3)
+        assert constraint.is_inside(candidates, buffer=0.1).all()
+        farthest = np.linalg.norm(
+            candidates[:, None, :] - points[None, :, :], axis=2
+        ).max(axis=1)
+        assert np.all(np.diff(farthest) <= 1e-9)
+
     def test_walk_inside_cube(self):
         path = Path()
         cube = CuboidConstraint(Lx=5, Ly=5, Lz=5)
@@ -821,6 +871,35 @@ class TestRandomWalk(BaseTest):
         assert extents[0] < 6 - 0.22 * 2  # x extent
         assert extents[1] < 6 - 0.22 * 2  # y extent
         assert extents[2] < 6 - 0.22 * 2  # z extent
+
+    def test_cylinder_wrap(self):
+        cylinder = CylinderConstraint(
+            radius=1, height=2, center=(0, 0, 1), periodic_height=True
+        )
+        points = np.array([[5.0, -5.0, 2.5], [0.5, 0.5, -0.5]])
+        assert np.allclose(cylinder.wrap(points), [[5.0, -5.0, 0.5], [0.5, 0.5, 1.5]])
+        assert np.allclose(cylinder.wrap(points[0]), [5.0, -5.0, 0.5])
+
+        aperiodic = CylinderConstraint(radius=1, height=2, center=(0, 0, 1))
+        assert np.allclose(aperiodic.wrap(points), points)
+
+    def test_walk_inside_periodic_cylinder(self):
+        path = Path()
+        cylinder = CylinderConstraint(radius=1.5, height=2, periodic_height=True)
+        hard_sphere_random_walk(
+            path=path,
+            termination=Termination([NumSites(60), NumAttempts(1e4)]),
+            bond_length=0.25,
+            radius=0.22,
+            volume_constraint=cylinder,
+            seed=14,
+        )
+        coords = path.coordinates
+        assert len(coords) == 60
+        assert np.all(np.linalg.norm(coords[:, :2], axis=1) <= 1.5)
+        assert np.all((coords[:, 2] >= -1) & (coords[:, 2] < 1))
+        # A bond spanning more than half the height crossed the periodic face.
+        assert np.any(np.abs(np.diff(coords[:, 2])) > 1)
 
     def test_walk_inside_cylinder_excluded_inner_radius(self):
         path = Path()
@@ -1256,6 +1335,20 @@ class TestPathUtils(BaseTest):
         # First candidate sees one neighbor
         # Second candidate sees one neighbor
         assert np.allclose(densities, np.array([1.0, 1.0], dtype=np.float32))
+
+    def test_target_density_periodic(self):
+        """A target across a periodic face is counted at its minimum image."""
+        candidates = np.array([[-0.9, 0.0, 0.0]], dtype=np.float32)
+        targets = np.array([[0.9, 0.0, 0.0]], dtype=np.float32)
+        box_lengths = np.array([2.0, 2.0, 2.0], dtype=np.float32)
+        r_cut = 0.5
+        assert target_density(candidates, targets, r_cut)[0] == 0
+        periodic = np.array([True, False, False])
+        assert target_density(candidates, targets, r_cut, periodic, box_lengths)[0] == 1
+        aperiodic = np.array([False, True, True])
+        assert (
+            target_density(candidates, targets, r_cut, aperiodic, box_lengths)[0] == 0
+        )
 
     def test_target_density_shape_and_dtype(self):
         candidates = np.random.rand(4, 3).astype(np.float32)

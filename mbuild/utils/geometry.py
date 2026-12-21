@@ -4,6 +4,7 @@ import numpy as np
 
 import mbuild as mb
 from mbuild.coordinate_transform import angle
+from mbuild.utils.periodic import wrap
 
 
 def calc_dihedral(point1, point2, point3, point4):
@@ -111,9 +112,10 @@ def wrap_coords(xyz, box, mins=None):
     xyz : numpy.array, shape=(N,3),
         Coordinates
     box : numpy.array or list or mb.Box
-        Array or list should have shape (3,) corresponding to box lengths.
-        If array or list is passed, box is assumed to be positive octant
-        If mb.box is passed, box can be arbitrarily centered
+        Box lengths, shape (3,), or an mb.Box.
+    mins : array-like, shape=(3,), optional
+        Lower corner of the box. Defaults to the origin, so coordinates are
+        wrapped into [0, L).
 
     Returns
     -------
@@ -124,20 +126,14 @@ def wrap_coords(xyz, box, mins=None):
     -----
     Currently only supports orthorhombic boxes
     """
-    if not isinstance(box, mb.box.Box):
+    if isinstance(box, mb.box.Box):
+        box_arr = np.asarray(box.lengths)
+    else:
         box_arr = np.asarray(box)
         assert box_arr.shape == (3,)
-
-        wrap_xyz = xyz - 1 * np.floor_divide(xyz, box_arr) * box_arr
-    else:
-        xyz = xyz - mins
-        wrap_xyz = (
-            xyz
-            - (np.floor_divide(xyz, np.asarray(box.lengths)) * np.asarray(box.lengths))
-            + mins
-        )
-
-    return wrap_xyz
+    if mins is None:
+        mins = 0.0
+    return wrap(xyz, box_arr, mins=mins)
 
 
 def kabsch(sources, targets):

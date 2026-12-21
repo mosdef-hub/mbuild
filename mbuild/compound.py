@@ -18,9 +18,9 @@ from mbuild.bond_graph import BondGraph
 from mbuild.box import Box
 from mbuild.coordinate_transform import _rotate, _translate
 from mbuild.exceptions import MBuildError
-from mbuild.periodic_kdtree import PeriodicKDTree
 from mbuild.utils.geometry import bounding_box
 from mbuild.utils.io import import_
+from mbuild.utils.periodic import minimum_image
 
 __all__ = ["Compound", "Particle", "clone"]
 
@@ -1374,43 +1374,8 @@ class Compound:
     def generate_bonds(self, name_a, name_b, dmin, dmax):
         """Add Bonds between all pairs of types a/b within [dmin, dmax].
 
-        Parameters
-        ----------
-        name_a : str
-            The name of one of the Particles to be in each bond
-        name_b : str
-            The name of the other Particle to be in each bond
-        dmin : float
-            The minimum distance (in nm) between Particles for considering a bond
-        dmax : float
-            The maximum distance (in nm) between Particles for considering a bond
-        """
-        if self.box is None:
-            self.box = self.get_boundingbox()
-        particle_kdtree = PeriodicKDTree.from_compound(compound=self, leafsize=10)
-        particle_array = np.array(list(self.particles()))
-        added_bonds = []
-        for p1 in self.particles_by_name(name_a):
-            nearest = self.particles_in_range(
-                p1,
-                dmax,
-                max_particles=20,
-                particle_kdtree=particle_kdtree,
-                particle_array=particle_array,
-            )
-            for p2 in nearest:
-                if p2 == p1:
-                    continue
-                bond_tuple = (p1, p2) if id(p1) < id(p2) else (p2, p1)
-                if bond_tuple in added_bonds:
-                    continue
-                min_dist = self.min_periodic_distance(p2.pos, p1.pos)
-                if (p2.name == name_b) and (dmin <= min_dist <= dmax):
-                    self.add_bond((p1, p2))
-                    added_bonds.append(bond_tuple)
-
-    def freud_generate_bonds(self, name_a, name_b, dmin, dmax):
-        """Add Bonds between all pairs of types a/b within [dmin, dmax].
+        Distances respect ``self.periodicity``. If the compound has no box,
+        its bounding box is used for the search; ``self.box`` is not modified.
 
         Parameters
         ----------
@@ -1424,39 +1389,40 @@ class Compound:
             The maximum distance (in nm) between Particles for considering a bond
         """
         freud = import_("freud")
-        moved_positions, freud_box = self.to_freud()
-        a_indices = []
-        b_indices = []
-        for i, part in enumerate(self.particles()):
-            if part.name == name_a:
-                a_indices.append(i)
-            if part.name == name_b:
-                b_indices.append(i)
-        # If we are looking to create bonds between the same species
-        # then the indices added to a_indices and b_indices will be identical.
-        # In this case we need to make sure that we don't try to bond a particle
-        # to itself  (i.e., excluded_ii = True).
-        # If we are looking for bonds between two different species,
-        # the indices we find for a and b will be distinct, with no overlap.
-        # However, the way the code is structured, we don't actually pass
-        # freud the indices, but rather a list of particle positions associated with each set of indices.
-        # As such, the indices that freud sees will be (0, len(a_indices)) and (0, len(b_indices)), even though
-        # they represent different actually particles. Thus, to get the right behavior we
-        # must not exclude particles with the same index, and thus exclude_ii = False.
-        if name_a == name_b:
-            exclude_ii = True
-        else:
-            exclude_ii = False
+        moved_positions, freud_box = self._freud_query_system(dmax)
+        particles = list(self.particles())
+        a_indices = [i for i, part in enumerate(particles) if part.name == name_a]
+        b_indices = [i for i, part in enumerate(particles) if part.name == name_b]
+        if not a_indices or not b_indices:
+            return
+        # freud indexes the query and point sets separately, so i == j is a
+        # self-pair only when both sets are the same particles.
+        exclude_ii = name_a == name_b
         aq = freud.locality.AABBQuery(freud_box, moved_positions[b_indices])
-
         nlist = aq.query(
             moved_positions[a_indices],
             {"r_min": dmin, "r_max": dmax, "exclude_ii": exclude_ii},
         ).toNeighborList()
 
-        part_list = [part for part in self.particles(include_ports=False)]
         for i, j in nlist[:]:
-            self.add_bond((part_list[a_indices[i]], part_list[b_indices[j]]))
+            self.add_bond((particles[a_indices[i]], particles[b_indices[j]]))
+
+    def _freud_query_system(self, r_max):
+        """Return freud positions and box for neighbor queries out to r_max.
+
+        Non-periodic dimensions are widened so that no periodic image lies
+        within r_max and freud's r_max < L/2 requirement holds.
+        """
+        moved_positions, freud_box = self.to_freud()
+        nonperiodic = ~np.array(self.periodicity)
+        if nonperiodic.any():
+            min_lengths = np.ptp(moved_positions, axis=0) + 2 * r_max + 0.1
+            lengths = np.array(freud_box.L)
+            lengths[nonperiodic] = np.maximum(
+                lengths[nonperiodic], min_lengths[nonperiodic]
+            )
+            freud_box.L = lengths
+        return moved_positions, freud_box
 
     def remove_bond(self, particle_pair):
         """Delete a bond between a pair of Particles.
@@ -1862,50 +1828,24 @@ class Compound:
             Vectorized distance between the two points following minimum
             image convention
         """
-        d = np.abs(xyz0 - xyz1)
-        if self.box is not None:
-            if np.allclose(self.box.angles, 90.0):
-                d = np.where(
-                    d > 0.5 * np.array(self.box.lengths),
-                    np.array(self.box.lengths) - d,
-                    d,
-                )
-            else:
-                raise NotImplementedError(
-                    "Periodic distance calculation is not implemented "
-                    "for non-orthorhombic boxes"
-                )
-        else:
-            """
-            raise MBuildError(f'Cannot calculate minimum periodic distance. '
-                              f'No Box set for {self}')
-            """
+        if self.box is None:
             logger.warning(
                 f"No Box object set for {self}, using rectangular bounding box"
             )
             self.box = self.get_boundingbox()
-            if np.allclose(self.box.angles, 90.0):
-                d = np.where(
-                    d > 0.5 * np.array(self.box.lengths),
-                    np.array(self.box.lengths) - d,
-                    d,
-                )
-            else:
-                raise NotImplementedError(
-                    "Periodic distance calculation is not implemented "
-                    "for non-orthorhombic boxes"
-                )
-        return np.sqrt((d**2).sum(axis=-1))
+        if not np.allclose(self.box.angles, 90.0):
+            raise NotImplementedError(
+                "Periodic distance calculation is not implemented "
+                "for non-orthorhombic boxes"
+            )
+        d = minimum_image(xyz0 - xyz1, np.asarray(self.box.lengths))
+        return np.linalg.norm(d, axis=-1)
 
-    def particles_in_range(
-        self,
-        compound,
-        dmax,
-        max_particles=20,
-        particle_kdtree=None,
-        particle_array=None,
-    ):
+    def particles_in_range(self, compound, dmax, max_particles=None):
         """Find particles within a specified range of another particle.
+
+        Distances respect ``self.periodicity``. If the compound has no box,
+        its bounding box is used for the search; ``self.box`` is not modified.
 
         Parameters
         ----------
@@ -1913,36 +1853,27 @@ class Compound:
             Reference particle to find other particles in range of
         dmax : float
             Maximum distance from 'compound' to look for Particles
-        max_particles : int, optional, default=20
-            Maximum number of Particles to return
-        particle_kdtree : mb.PeriodicKDTree, optional
-            KD-tree for looking up nearest neighbors. If not provided, a KD-
-            tree will be generated from all Particles in self
-        particle_array : np.ndarray, shape=(n,), dtype=mb.Compound, optional
-            Array of possible particles to consider for return. If not
-            provided, this defaults to all Particles in self
+        max_particles : int, optional, default=None
+            Maximum number of Particles to return. If None, return all
+            Particles within dmax.
 
         Returns
         -------
         np.ndarray, shape=(n,), dtype=mb.Compound
-            Particles in range of compound according to user-defined limits
-
-        See Also
-        --------
-        periodic_kdtree.PerioidicKDTree : mBuild implementation of kd-trees
-        scipy.spatial.kdtree : Further details on kd-trees
+            Particles within dmax of compound, sorted by distance. Includes
+            compound itself if it is a Particle of self.
         """
-        if self.box is None:
-            self.box = self.get_boundingbox()
-        if particle_kdtree is None:
-            particle_kdtree = PeriodicKDTree.from_compound(self, leafsize=10)
-        _, idxs = particle_kdtree.query(
-            compound.pos, k=max_particles, distance_upper_bound=dmax
-        )
-        idxs = idxs[idxs != self.n_particles]
-        if particle_array is None:
-            particle_array = np.array(list(self.particles()))
-        return particle_array[idxs]
+        freud = import_("freud")
+        moved_positions, freud_box = self._freud_query_system(dmax)
+        # to_freud shifts every position by the same offset.
+        shift = np.array(self.xyz[0]) - moved_positions[0]
+        query_point = np.asarray(compound.pos, dtype=float) - shift
+        aq = freud.locality.AABBQuery(freud_box, moved_positions)
+        nlist = aq.query(query_point[np.newaxis, :], {"r_max": dmax}).toNeighborList()
+        idxs = nlist.point_indices[np.argsort(nlist.distances, kind="stable")]
+        if max_particles is not None:
+            idxs = idxs[:max_particles]
+        return np.array(list(self.particles()))[idxs]
 
     def _classify_periodic_bonds(self):
         """Bin bonds that sets that do and do not cross periodic boundaries."""
@@ -2722,14 +2653,16 @@ class Compound:
 
         Parameters
         ----------
-        compound : mb.Compound.
-            The mbuild compound to be converted.
-        backend : str, optional, default="pybel"
-            Backend used to do the conversion.
+        backend : str, optional, default="rdkit"
+            Backend used to do the conversion, either "rdkit" or "pybel".
 
         Return
         ------
         smiles_string : str
+
+        See Also
+        --------
+        mbuild.conversion.to_smiles
         """
         return conversion.to_smiles(self, backend)
 
@@ -2769,39 +2702,6 @@ class Compound:
             coords_only=coords_only,
             ignore_box_warn=ignore_box_warn,
         )
-
-    def to_intermol(self, molecule_types=None):  # pragma: no cover
-        """Create an InterMol system from a Compound.
-
-        Parameters
-        ----------
-        molecule_types : list or tuple of subclasses of Compound
-
-        Returns
-        -------
-        intermol_system : intermol.system.System
-
-        See Also
-        --------
-        mbuild.conversion.to_intermol
-        """
-        return conversion.to_intermol(compound=self, molecule_types=molecule_types)
-
-    def get_smiles(self):
-        """Get SMILES string for compound.
-
-        Bond order is guessed with pybel and may lead to incorrect SMILES
-        strings.
-
-        Returns
-        -------
-        smiles_string: str
-        """
-        pybel_cmp = self.to_pybel()
-        pybel_cmp.OBMol.PerceiveBondOrders()
-        # we only need the smiles string
-        smiles = pybel_cmp.write().split()[0]
-        return smiles
 
     def __getitem__(self, selection):
         """Get item from Compound."""

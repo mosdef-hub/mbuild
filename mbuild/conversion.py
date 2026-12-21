@@ -21,7 +21,14 @@ from mbuild.box import Box
 from mbuild.exceptions import MBuildError
 from mbuild.formats.json_formats import compound_from_json, compound_to_json
 from mbuild.formats.mmcif import read_mmcif, write_mmcif
-from mbuild.formats.pdb import read_pdb, write_pdb
+from mbuild.formats.pdb import (
+    STANDARD_RESIDUES,
+    _find_chain,
+    _find_residue,
+    _insertion_code,
+    read_pdb,
+    write_pdb,
+)
 from mbuild.utils.io import import_, is_available
 
 logger = logging.getLogger(__name__)
@@ -196,7 +203,6 @@ def load_object(
         type_dict.update({md.Trajectory: from_trajectory})
 
     # Check if the given object is an mb.Compound
-    # TODO 1.0: What is the use case for this?
     if isinstance(obj, mb.Compound):
         if not compound:
             logger.info("Given object is already an mb.Compound, doing nothing.")
@@ -1835,6 +1841,27 @@ def to_pybel(
     return pybelmol
 
 
+def _pdb_residue_info(particle, serial_number, chem):
+    """Build RDKit AtomPDBResidueInfo for a particle in a numbered residue.
+
+    Returns None when neither the particle nor any ancestor sets
+    ``residue_number``.
+    """
+    residue = _find_residue(particle, ())
+    if residue is None:
+        return None
+    chain = _find_chain(particle)
+    return chem.AtomPDBResidueInfo(
+        atomName=particle.name or "",
+        serialNumber=serial_number,
+        residueName=residue.name or "",
+        residueNumber=residue.residue_number,
+        chainId=chain.chain_id if chain is not None else "",
+        insertionCode=_insertion_code(residue),
+        isHeteroAtom=residue.name not in STANDARD_RESIDUES,
+    )
+
+
 def to_rdkit(compound, embed=False):
     """Create an RDKit RWMol from an mBuild Compound.
 
@@ -1853,8 +1880,11 @@ def to_rdkit(compound, embed=False):
     Notes
     -----
     The formal charge of each particle is set on its RDKit atom when it is
-    not None. The particle positions are added as a conformer, in Angstroms,
-    unless ``embed`` is True, in which case RDKit replaces them.
+    not None. When a particle or an ancestor has ``residue_number`` set, an
+    ``rdkit.Chem.AtomPDBResidueInfo`` is attached with the atom name, residue
+    name, residue number, chain ID, insertion code, and heteroatom flag. The
+    particle positions are added as a conformer, in Angstroms, unless
+    ``embed`` is True, in which case RDKit replaces them.
     """
     rdkit = import_("rdkit")  # noqa: F841
     from rdkit import Chem
@@ -1885,13 +1915,16 @@ def to_rdkit(compound, embed=False):
         0.0: Chem.BondType.UNSPECIFIED,
     }
 
-    for particle in compound.particles():
+    for particle, index in p_dict.items():
         temp_atom = Chem.Atom(particle.element.atomic_number)
         # this next line is necessary to prevent rdkit from adding hydrogens
         # this will also set the label to be the element with particle index
-        temp_atom.SetProp("atomLabel", f"{temp_atom.GetSymbol()}:{p_dict[particle]}")
+        temp_atom.SetProp("atomLabel", f"{temp_atom.GetSymbol()}:{index}")
         if particle.formal_charge is not None:
             temp_atom.SetFormalCharge(particle.formal_charge)
+        residue_info = _pdb_residue_info(particle, index + 1, Chem)
+        if residue_info is not None:
+            temp_atom.SetMonomerInfo(residue_info)
 
         temp_mol.AddAtom(temp_atom)
 
@@ -1915,21 +1948,39 @@ def to_rdkit(compound, embed=False):
     return temp_mol
 
 
-def to_smiles(compound, backend="pybel"):
+def to_smiles(compound, backend="rdkit"):
     """Create a SMILES string from an mbuild compound.
 
     Parameters
     ----------
     compound : mb.Compound.
         The mbuild compound to be converted.
-    backend : str, optional, default="pybel"
-        Backend used to do the conversion.
+    backend : str, optional, default="rdkit"
+        Backend used to do the conversion, either "rdkit" or "pybel". With
+        "rdkit", unspecified bond orders are perceived from connectivity and
+        the particles' formal charges. With "pybel", all bond orders are
+        perceived by OpenBabel.
 
     Return
     ------
     smiles_string : str
     """
-    if backend == "pybel":
+    if backend == "rdkit":
+        from rdkit import Chem
+        from rdkit.Chem import rdDetermineBonds
+
+        mol = to_rdkit(compound)
+        if any(
+            bond.GetBondType() == Chem.BondType.UNSPECIFIED for bond in mol.GetBonds()
+        ):
+            for bond in mol.GetBonds():
+                bond.SetBondType(Chem.BondType.SINGLE)
+            charge = sum(p.formal_charge or 0 for p in compound.particles())
+            mol = mol.GetMol()
+            rdDetermineBonds.DetermineBondOrders(mol, charge=charge)
+        Chem.SanitizeMol(mol)
+        return Chem.MolToSmiles(Chem.RemoveHs(mol))
+    elif backend == "pybel":
         mol = to_pybel(compound)
 
         logger.info(
@@ -2068,60 +2119,6 @@ def to_freud(compound):
     return moved_positions, freud_box
 
 
-def to_intermol(compound, molecule_types=None):  # pragma: no cover
-    """Create an InterMol system from a Compound.
-
-    Parameters
-    ----------
-    compound : mb.Compound
-        The mbuild Compound that need to be converted.
-    molecule_types : list or tuple of subclasses of Compound
-
-    Returns
-    -------
-    intermol_system : intermol.system.System
-    """
-    import simtk.unit as u
-    from intermol.atom import Atom as InterMolAtom
-    from intermol.molecule import Molecule
-    from intermol.system import System
-
-    if isinstance(molecule_types, list):
-        molecule_types = tuple(molecule_types)
-    elif molecule_types is None:
-        molecule_types = (compound.name,)
-    intermol_system = System()
-
-    last_molecule_compound = None
-    for atom_index, atom in enumerate(compound.particles()):
-        for parent in atom.ancestors():
-            # Don't want inheritance via isinstance().
-            if parent.name in molecule_types:
-                # Check if we have encountered this molecule type before.
-                if parent.name not in intermol_system.molecule_types:
-                    _add_intermol_molecule_type(intermol_system, parent)
-                if parent != last_molecule_compound:
-                    last_molecule_compound = parent
-                    last_molecule = Molecule(name=parent.name)
-                    intermol_system.add_molecule(last_molecule)
-                break
-        else:
-            # Should never happen if molecule_types only contains
-            # type(compound)
-            raise ValueError(
-                f"Found an atom {atom} that is not part of any of the "
-                f"specified molecule types {molecule_types}"
-            )
-
-        # Add the actual intermol atoms.
-        intermol_atom = InterMolAtom(
-            atom_index + 1, name=atom.name, residue_index=1, residue_name="RES"
-        )
-        intermol_atom.position = atom.pos * u.nanometers
-        last_molecule.add_atom(intermol_atom)
-    return intermol_system
-
-
 def load_tagged_smiles(
     smiles,
     seed=0,
@@ -2253,28 +2250,6 @@ def load_tagged_smiles(
                     p2.particle_tag = tag_value
     tagged_comp.name = name
     return tagged_comp
-
-
-def _add_intermol_molecule_type(intermol_system, parent):  # pragma: no cover
-    """Create a molecule type for the parent and add bonds.
-
-    This method takes an intermol system and adds a
-    parent compound, including its particles and bonds, to it.
-    """
-    from intermol.forces.abstract_bond_type import (
-        AbstractBondType as InterMolBond,
-    )
-    from intermol.moleculetype import MoleculeType
-
-    molecule_type = MoleculeType(name=parent.name)
-    intermol_system.add_molecule_type(molecule_type)
-
-    for index, parent_atom in enumerate(parent.particles()):
-        parent_atom.index = index + 1
-
-    for atom1, atom2 in parent.bonds():
-        intermol_bond = InterMolBond(atom1.index, atom2.index)
-        molecule_type.bond_forces.add(intermol_bond)
 
 
 def _infer_element_from_compound(compound, guessed_elements):

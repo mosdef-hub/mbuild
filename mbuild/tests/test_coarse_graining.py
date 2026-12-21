@@ -547,6 +547,16 @@ class TestCoarseGraining(BaseTest):
         for bead, atoms in mapping.bead_to_atoms.items():
             assert all(mapping.atom_to_bead[a] == bead for a in atoms)
 
+    def test_coarse_grain_long_chain(self):
+        from mbuild.coarse_graining import coarse_grain
+
+        n_beads = 1500
+        path = straight_line(spacing=0.35, N=n_beads, bead_name="PEO")
+        compound = path.backmap("{#PEO=[>]COC[<]}")
+        cg_path, mapping = coarse_grain(compound, "{#PEO=[>]COC[<]}")
+        assert mapping.n_beads == n_beads
+        assert nx.is_isomorphic(cg_path.bond_graph, path.bond_graph)
+
     def test_coarse_grain_round_trip_branched(self, branched_path):
         # chemically distinct fragments -> bead labels are recovered exactly
         fragments = "{#A=[>bb]CC(c1ccccc1)([<bb])[<br],#B=[>br]C[<br]}"

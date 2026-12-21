@@ -173,8 +173,6 @@ class CarbonNanotube(Compound):
         )
         self.cap_ports = []
         if not periodic:
-            # generate_bonds assigns a bounding box when the compound has none
-            self.box = None
             self._trim_ends()
             self._add_cap_ports()
             if cap is not None:

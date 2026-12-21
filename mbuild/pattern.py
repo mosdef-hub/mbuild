@@ -153,11 +153,12 @@ class Pattern:
             port_positions[port_idx, :] = port["up"]["middle"].pos
             port_list.append(port)
         used_ports = set()  # Keep track of used ports for backfilling.
+        port_taken = np.zeros(n_ports, dtype=bool)
         guests = []
         for point in pattern:
-            closest_point_idx = np.argmin(
-                host.min_periodic_distance(point, port_positions)
-            )
+            dists = host.min_periodic_distance(point, port_positions)
+            dists[port_taken] = np.inf
+            closest_point_idx = np.argmin(dists)
             closest_port = port_list[closest_point_idx]
             used_ports.add(closest_port)
 
@@ -166,9 +167,7 @@ class Pattern:
             force_overlap(new_guest, new_guest.labels[guest_port_name], closest_port)
             guests.append(new_guest)
 
-            # Move the port as far away as possible (simpler than removing it).
-            # There may well be a more elegant/efficient way of doing this.
-            port_positions[closest_point_idx, :] = np.array([np.inf, np.inf, np.inf])
+            port_taken[closest_point_idx] = True
         backfills = []
         if backfill:
             assert_port_exists(backfill_port_name, backfill)

@@ -16,7 +16,11 @@ from scipy.interpolate import interp1d
 from mbuild import Box, Compound
 from mbuild.exceptions import PathConvergenceError
 from mbuild.path.angles import AnglesSampler
-from mbuild.path.constraints import CuboidConstraint, CylinderConstraint
+from mbuild.path.constraints import (
+    CuboidConstraint,
+    CylinderConstraint,
+    SphereConstraint,
+)
 from mbuild.path.namers import BEAD_NAME_DTYPE, BeadNamer
 from mbuild.path.path_utils import (
     check_angle_range,
@@ -27,10 +31,10 @@ from mbuild.path.points import (
     generate_trials,
     get_initial_point,
     get_second_point,
-    nearest_image,
 )
 from mbuild.path.termination import NumSites, Termination, Terminator
 from mbuild.utils.io import import_
+from mbuild.utils.periodic import minimum_image, nearest_image
 
 logger = logging.getLogger(__name__)
 
@@ -114,13 +118,6 @@ class Path:
             self.bond_graph = nx.Graph()
             self.beads = np.array([], dtype=BEAD_NAME_DTYPE)
 
-    def __eq__(self, other):
-        return (
-            np.all(self.coordinates == other.coordinates)
-            and np.all(self.beads == other.beads)
-            and nx.is_isomorphic(self.bond_graph, other.bond_graph)
-        )
-
     def __add__(self, other):
         coordinates = np.concat((self.coordinates, other.coordinates))
         beads = np.concat((self.beads, other.beads))
@@ -136,7 +133,20 @@ class Path:
         return 0
 
     def add_path(self, otherPath, other_coordinates=None):
-        """Add one path to current path."""
+        """Append the sites and bonds of another path to this one.
+
+        The other path's node indices are shifted to follow this path's
+        sites. No bonds are made between the two paths.
+
+        Parameters
+        ----------
+        otherPath : Path
+            The path to append.
+        other_coordinates : np.ndarray (N,3), optional
+            Coordinates to use for the appended sites instead of
+            ``otherPath.coordinates``. Must have one row per site in
+            ``otherPath``.
+        """
         if other_coordinates is None:
             other_coordinates = otherPath.coordinates
         initial_n_nodes = len(self)
@@ -146,6 +156,21 @@ class Path:
 
     @classmethod
     def from_compound(cls, compound):
+        """Create a Path from a Compound.
+
+        Each particle in the compound becomes a node in the bond graph, and
+        each bond in the compound becomes an edge.
+
+        Parameters
+        ----------
+        compound : mbuild.Compound
+            The compound to convert.
+
+        Returns
+        -------
+        Path
+            A new Path with the compound's coordinates, particle names, and bonds.
+        """
         coordinates = compound.xyz
         names = [particle.name for particle in compound.particles()]
 
@@ -167,17 +192,18 @@ class Path:
         return path
 
     def append_coordinates(self, points, bead_names):
-        """Create new coordinates for appending values to.
+        """Append sites to the path.
+
+        New nodes are added to the bond graph, but no bonds are made.
 
         Parameters
         ----------
-        points : array-like of float, shape (N, 3), required
-            A set of 3D coordinates to append to Path.coordinates.
-        names : array-like of str, shape (N, 3), required
-            The set of bead names that correspond to points, appends to Path.beads.
+        points : array-like of float, shape (N, 3) or (3,), required
+            Coordinates of the new sites. A single point can be passed as
+            shape (3,).
+        bead_names : str or array-like of str, shape (N,), required
+            Names of the new sites. A single string is used for every site.
         """
-        if hasattr(points, "__len__") and len(points) == 3 and points.ndim == 1:
-            points = np.asarray([points])
         if not isinstance(points, np.ndarray):
             try:
                 points = np.asarray(points)
@@ -221,13 +247,6 @@ class Path:
             name = self.beads[index]
             self.bond_graph.add_node(index, name=name)
             index += 1
-
-    def _extend_beads(self, bead_name):
-        """Update bead names to extended coordinates."""
-        diff = len(self.coordinates) - len(self.beads)
-        if not diff:
-            return
-        self.beads = np.concatenate((self.beads, [bead_name] * diff))
 
     # TODO: Can we accept negative attach indices?
     def _connect_edges(
@@ -295,9 +314,6 @@ class Path:
                 self.bond_graph.add_node(
                     idx, name=self.beads[idx], xyz=self.coordinates[idx]
                 )
-                self.bond_graph.add_node(
-                    idx, name=self.beads[idx], xyz=self.coordinates[idx]
-                )
             self.add_edge(idx1, idx)
 
     def add_edge(self, u, v, pbc=None, box_lengths=None):
@@ -323,8 +339,8 @@ class Path:
             pos_v = nearest_image(
                 self.coordinates[u],
                 pos_v,
-                np.asarray(pbc, dtype=np.bool_),
                 np.asarray(box_lengths, dtype=np.float64),
+                np.asarray(pbc, dtype=np.bool_),
             )
         bond_vec = pos_v - self.coordinates[u]
         bond_length = np.linalg.norm(bond_vec)
@@ -337,36 +353,36 @@ class Path:
         )
 
     def remove_nodes(self, nodes_to_remove):
-        """Remove coordinates, bead_names, and update bond_graph concurrently."""
+        """Remove sites from the path, along with their bonds.
+
+        The remaining sites are renumbered from 0 so node indices still match
+        rows of ``coordinates`` and ``beads``. Any indices held from before
+        the call may no longer point to the same sites.
+
+        Parameters
+        ----------
+        nodes_to_remove : iterable of int
+            Indices of the sites to remove.
+        """
+        nodes_to_remove = list(nodes_to_remove)
         mask = np.ones(len(self.coordinates), dtype=bool)
-        mask[list(nodes_to_remove)] = False
+        mask[nodes_to_remove] = False
         self.bond_graph.remove_nodes_from(nodes_to_remove)
-        G = self.bond_graph
-        self.bond_graph = nx.convert_node_labels_to_integers(
-            G, first_label=0
-        )  # renumber 0 to n
+        n_keep = int(mask.sum())
+        # Removing trailing nodes leaves the labels 0 to n_keep - 1 in place
+        if sorted(nodes_to_remove) != list(range(n_keep, len(self.coordinates))):
+            G = self.bond_graph
+            self.bond_graph = nx.convert_node_labels_to_integers(
+                G, first_label=0
+            )  # renumber 0 to n
 
         self.coordinates = self.coordinates[mask]
         self.beads = self.beads[mask]
-
-    def find_neighbors(
-        self, u, min_bond_length, max_bond_length, excluded_bond_depth=0
-    ):
-        """Don't add a new particle."""
-        # return candidate_neighbors
-
-    def get_bonded_sites(self):
-        """Get all bonded pairs and their bond-vector orientations."""
-        raise NotImplementedError(
-            "This feature of mBuild 2.0 has not been implemented yet."
-        )
 
     def to_compound(self):
         """Convert a path and its bond graph to an mBuild Compound."""
         compound = Compound()
         compounds = []
-        # TODO: Should we have a mass parameter? Could be useful for density termination
-        # TODO: Could also add an is_atomistic flag and validate the bead names here before sending to Compound.
         for node_id in self.bond_graph.nodes:
             compounds.append(
                 Compound(
@@ -456,23 +472,26 @@ class Path:
 
         return backmap(self, fragments, **kwargs)
 
-    def to_mol2(self):
-        """Convert a path to a .mol2 file."""
+    def to_mol2(self, filename=None):
+        """Write the path as MOL2, without converting it to a Compound.
+
+        Parameters
+        ----------
+        filename : str, optional
+            File to write the MOL2 block to.
+
+        Returns
+        -------
+        str
+            The MOL2 block.
+        """
         from mbuild.path.formats import to_mol2 as _to_mol2
 
-        return _to_mol2(self)
-
-    def to_mol(self):
-        """Convert mBuild Path to SDF/MOL format."""
-        from mbuild.path.formats import to_mol as _to_mol
-
-        return _to_mol(self)
-
-    def to_mol3000(self):
-        """Convert mBuild Path to SDF/MOL V3000 format."""
-        from mbuild.path.formats import to_mol3000 as _to_mol3000
-
-        return _to_mol3000(self)
+        mol2 = _to_mol2(self)
+        if filename is not None:
+            with open(filename, "w") as f:
+                f.write(mol2 + "\n")
+        return mol2
 
     def visualize(self, radius, hide_periodic_bonds=False):
         """Visualize a path with py3Dmol.
@@ -497,6 +516,7 @@ class Path:
         steps=1000,
         seed=1,
         run_on_gpu=False,
+        box=None,
     ):
         """Relax the path with a coarse Kremer-Grest forcefield.
 
@@ -527,6 +547,13 @@ class Path:
             a GPU compatible version of HOOMD installed, and a compatible
             GPU available. If one isn't found, it will revert to the CPU.
             if False, HOOMD will run on the CPU.
+        box : Constraint, mb.Box, or array-like of 3 floats, optional
+            The volume the path was built in. Pass the walk's volume constraint
+            so bonds that cross a periodic face are measured at their minimum
+            image. An ``mb.Box`` or three lengths is treated as periodic on
+            every axis. Non-periodic axes are padded so beads do not interact
+            across them. If None, the path is relaxed in a non-periodic box
+            around its coordinates.
         """
         import mbuild.simulation
         from mbuild.utils.simulation.path_forces import (
@@ -536,10 +563,16 @@ class Path:
 
         # Scalar length scale for the displacement cap, even if per-type lengths
         # were given.
+        sim_box, pbc = None, None
+        if box is not None:
+            radii = (
+                bead_radius.values() if isinstance(bead_radius, dict) else [bead_radius]
+            )
+            sim_box, pbc = _relax_box(box, self.coordinates, pad=2 * max(radii))
         if isinstance(bond_length, (int, float)):
             bond_eff = bond_length
         else:
-            bond_eff = _mean_bond_length(self)
+            bond_eff = _mean_bond_length(self, box_lengths=sim_box, pbc=pbc)
         forcefield = PathForcefield(
             radius=bead_radius,
             bond_length=bond_length,
@@ -547,7 +580,11 @@ class Path:
             angles=angles_sampler,
         )
         sim = mbuild.simulation.HoomdSimulation(
-            self, forcefield=forcefield, seed=seed, run_on_gpu=run_on_gpu
+            self,
+            forcefield=forcefield,
+            seed=seed,
+            run_on_gpu=run_on_gpu,
+            box=sim_box,
         )
         sim.cap_displacement(n_steps=500, dt=1, max_displacement=0.01 * bond_eff)
         sim.fire(n_steps=steps)
@@ -557,8 +594,11 @@ class Path:
 
         Parameters
         ----------
-        box : list, optional
-            list of [Lx, Ly, Lz] to use for checking for periodic bonds. Assume centered at (0,0,0)
+        box : CuboidConstraint, Box or array-like of shape (3,), optional
+            Box used to measure bonds across periodic boundaries. An array-like
+            ``[Lx, Ly, Lz]`` or a ``Box`` is periodic on every axis; a
+            ``CuboidConstraint`` uses its ``pbc`` flags. If None, no periodic
+            wrapping is applied.
 
         Returns
         -------
@@ -568,6 +608,7 @@ class Path:
             Dictionary mapping sorted bead-type tuples to lists of bonds.
         """
         positions = self.coordinates
+        box_lengths, pbc = _box_periodicity(box)
         bond_lengths = {}
         beads = set(self.beads)
         bond_types = list(combinations_with_replacement(beads, 2))
@@ -576,16 +617,7 @@ class Path:
         }
 
         for i, j in self.bond_graph.edges():
-            delta = positions[j] - positions[i]
-            if isinstance(box, CuboidConstraint):
-                box_arr = box.box_lengths
-                delta -= np.round(delta / box_arr) * box_arr
-            elif isinstance(box, Box):
-                box_arr = box.lengths
-                delta -= np.round(delta / box_arr) * box_arr
-            elif isinstance(box, list):
-                box_arr = np.array(box)
-                delta -= np.round(delta / box_arr) * box_arr
+            delta = minimum_image(positions[j] - positions[i], box_lengths, pbc)
             bl = np.linalg.norm(delta)
             bond_lengths[(i, j)] = bl
             bond_name = tuple(sorted((str(self.beads[i]), str(self.beads[j]))))
@@ -607,8 +639,9 @@ class Path:
 
         Parameters
         ----------
-        box : array-like of shape (3,), optional
-            Box dimensions [Lx, Ly, Lz]. If None, no periodic wrapping is applied.
+        box : CuboidConstraint, Box or array-like of shape (3,), optional
+            Box used to measure angles across periodic boundaries, as in
+            `print_bond_lengths`. If None, no periodic wrapping is applied.
 
         Returns
         -------
@@ -620,6 +653,7 @@ class Path:
         from itertools import combinations, combinations_with_replacement
 
         positions = self.coordinates
+        box_lengths, pbc = _box_periodicity(box)
         angles = {}
         beads = set(self.beads)
 
@@ -636,16 +670,9 @@ class Path:
                 continue
 
             for i_node, k_node in combinations(neighbors, 2):
-                # Vector from center to i
-                delta_i = positions[i_node] - positions[center_node]
-                if box is not None:
-                    box_arr = np.array(box)
-                    delta_i -= np.round(delta_i / box_arr) * box_arr
-
-                # Vector from center to k
-                delta_k = positions[k_node] - positions[center_node]
-                if box is not None:
-                    delta_k -= np.round(delta_k / box_arr) * box_arr
+                center = positions[center_node]
+                delta_i = minimum_image(positions[i_node] - center, box_lengths, pbc)
+                delta_k = minimum_image(positions[k_node] - center, box_lengths, pbc)
 
                 # Compute angle via dot product
                 cos_angle = np.dot(delta_i, delta_k) / (
@@ -678,6 +705,25 @@ class Path:
         return angles, angle_typesDict
 
     def freud_rdf(self, box=None, bins=50, r_max=1):
+        """Compute the radial distribution function of the path's sites with freud.
+
+        Parameters
+        ----------
+        box : mbuild.Box or array-like of 3 floats, optional
+            The box used for periodic distances. A ``Box`` is treated as
+            orthorhombic, so its angles are ignored. If None, the system is
+            treated as non-periodic.
+        bins : int, default 50
+            Number of bins in the RDF.
+        r_max : float, default 1
+            Maximum distance (nm) to compute the RDF out to.
+
+        Returns
+        -------
+        freud.density.RDF
+            The computed RDF. Use ``rdf.bin_centers`` and ``rdf.rdf`` to get
+            the curve.
+        """
         freud = import_("freud")
         if box is None:
             box = np.array([np.inf, np.inf, np.inf, 0, 0, 0])  # infinite box
@@ -1466,7 +1512,7 @@ def hard_sphere_random_walk(
     while not walk_finished:
         batch_angles, batch_vectors = generate_trials(state)
         pos1 = coordinates[state.count - 1]
-        pos2 = nearest_image(pos1, coordinates[state.count - 2], pbc, box_lengths)
+        pos2 = nearest_image(pos1, coordinates[state.count - 2], box_lengths, pbc)
         candidates = next_step(
             pos1=pos1,
             pos2=pos2,
@@ -1488,10 +1534,7 @@ def hard_sphere_random_walk(
             )
         # Handle postion for PBCs.
         if any(pbc):
-            candidates = (
-                volume_constraint.mins
-                + np.mod(candidates - volume_constraint.mins, box_lengths)
-            ).astype(np.float32)
+            candidates = volume_constraint.wrap(candidates).astype(np.float32)
         # Check candidate sites
         accept_xyz = None
         existing_points = coordinates[: state.count]
@@ -1534,6 +1577,36 @@ def hard_sphere_random_walk(
         path.remove_nodes(range(state.init_count, len(path)))
 
     return path
+
+
+def _relax_box(box, coordinates, pad):
+    """Return the orthorhombic box lengths and periodic axes used to relax a path.
+
+    Periodic axes keep the volume's length. Non-periodic axes span the path's
+    coordinates plus ``pad`` on each side, since HOOMD boxes are periodic on
+    every axis.
+    """
+    if isinstance(box, CuboidConstraint):
+        lengths, pbc = box.box_lengths, box.pbc
+    elif isinstance(box, CylinderConstraint):
+        lengths, pbc = box.box_lengths, [False, False, box.periodic_height]
+    elif isinstance(box, SphereConstraint):
+        lengths, pbc = box.box_lengths, [False, False, False]
+    elif isinstance(box, Box):
+        if not np.allclose(box.angles, 90.0):
+            raise ValueError("Path.relax only supports orthorhombic boxes.")
+        lengths, pbc = box.lengths, [True, True, True]
+    else:
+        lengths, pbc = box, [True, True, True]
+    lengths = np.array(lengths, dtype=float)
+    pbc = np.asarray(pbc, dtype=bool)
+    if lengths.shape != (3,):
+        raise ValueError(f"box must have three lengths, got {lengths}.")
+    if np.any(~np.isfinite(lengths[pbc])):
+        raise ValueError("Periodic axes of box must have finite lengths.")
+    span = np.ptp(coordinates, axis=0)
+    lengths[~pbc] = span[~pbc] + 2 * pad
+    return lengths.tolist(), pbc
 
 
 def _normalize_initial_point(initial_point):
@@ -1579,49 +1652,81 @@ def _normalize_initial_point(initial_point):
 class RandomWalkState:
     """Tracks state and configuration for a hard_sphere_random_walk.
 
-    This class encapsulates all the bookkeeping information needed during
-    a random walk, keeping the Path object clean of implementation details.
+    Holds the bookkeeping for a walk so the Path itself stays free of it.
+    It is created by ``hard_sphere_random_walk``, which sets ``termination``
+    and ``bias`` after construction.
+
+    Parameters
+    ----------
+    bond_length : float
+        Fixed bond length (nm) between consecutive sites.
+    radius : float
+        Radius (nm) of sites, used in overlap checks.
+    angles_sampler : AnglesSampler, tuple, dict, np.ndarray, or None
+        How bond angles are sampled. None samples uniformly from pi/2 to pi.
+        A (low, high) tuple samples uniformly. A dict with ``loc`` and
+        ``scale`` samples from a normal distribution, and one with ``low``
+        and ``high`` samples uniformly. A 1D array is a set of angles to
+        choose from, and a 2D array adds a weight for each one. An
+        ``AnglesSampler`` is used as is, but its rng is replaced by ``rng``.
+    bead_name : str or BeadNamer
+        Name or namer for the sites placed by the walk.
+    initial_point : array-like or int, optional
+        Coordinate to start the walk from, or the index of a site in the
+        existing path to start from.
+    previous_count : int, default 0
+        Number of sites already in the path before this walk.
+    connectivity : str, optional
+        How the walk's sites are bonded once placed. See
+        ``Path._connect_edges`` for the options. "link-linear" bonds the
+        first new site to an existing site in the path.
+    include_compound : mbuild.Compound, optional
+        A compound whose particles are included in overlap checks.
+    seed : int, default 42
+        Random seed. Used only when ``rng`` is None.
+    volume_constraint : Constraint, optional
+        Volume the walk must stay inside.
+    termination : Termination, optional
+        Conditions that end the walk.
+    bias : Bias, optional
+        Bias applied to rank candidate sites.
+    tolerance : float, default 1e-5
+        Tolerance (nm) for overlap checks.
+    trial_batch_size : int, default 20
+        Number of trial moves generated per step.
+    chunk_size : int, default 512
+        Number of rows added to the coordinate arrays each time they fill up.
+    rng : numpy.random.Generator, optional
+        Generator used for every random choice in the walk. If None, one is
+        created from ``seed + previous_count``.
 
     Attributes
     ----------
-    bond_length : float
-        Fixed bond length between coordinates
-    radius : float
-        Radius of sites for overlap checking
-    min_angle : float
-        Minimum angle (radians) for selecting next step
-    max_angle : float
-        Maximum angle (radians) for selecting next step
+    angles : AnglesSampler
+        The sampler built from ``angles_sampler``.
     count : int
-        Current number of successfully placed sites
+        Number of sites in the path so far, including sites from earlier walks.
     init_count : int
-        Number of sites at the start of this random walk (from previous path)
+        Number of sites in the path when this walk started.
     attempts : int
-        Total number of attempted moves
-    start_time : float
-        Time when the random walk started (for WallTime terminator)
-    initial_point : np.ndarray, int or None
-        Specified initial coordinate, or the index of the site in an existing
-        path that this walk starts from
+        Total number of attempted moves.
+    start_time : float or None
+        Time the walk started. Used by the WallTime terminator.
     starting_from_site : bool
-        True when initial_point is an index of a site in an existing path
+        True when ``initial_point`` is the index of a site in the existing path.
+    attaches_to_path : bool
+        True when ``connectivity`` is "link-linear".
+    attach_index : int
+        Index of the existing site the walk bonds to, or -1 if it does not
+        attach to the path.
     attach_neighbor_index : int or None
-        The only bonded neighbor of the site a ``link-linear`` walk starts
+        The only bonded neighbor of the site a "link-linear" walk starts
         from, used as the reference for the first bond angle. None when that
         site has no bonded neighbor or more than one.
-    include_compound : mbuild.compound.Compound, default None
-        If an mBuild Compound is given, the random walk with include its coordinates
-        when checking for overlapping sites.
-    seed : int
-        Random seed
-    volume_constraint : Constraint or None
-        Volume constraint for the walk
-    tolerance : float
-        Tolerance for overlap checking
-    trial_batch_size : int
-        Number of trial moves per step
-    chunk_size : int
-        Size of coordinate chunks to allocate
+    pbc : np.ndarray of bool
+        Periodic axes, set by ``hard_sphere_random_walk``.
+    box_lengths : np.ndarray of float
+        Box lengths (nm), set by ``hard_sphere_random_walk``.
     """
 
     def __init__(
@@ -1991,3 +2096,18 @@ def _thread_columns(
 
         coordinates.extend(sites)
     return coordinates
+
+
+def _box_periodicity(box):
+    """Return ``(box_lengths, pbc)`` for a ``box`` argument of the Path print methods.
+
+    A ``CuboidConstraint`` uses its own ``pbc`` flags; a ``Box`` or array-like of
+    ``[Lx, Ly, Lz]`` is periodic on every axis. ``None`` gives ``(None, None)``.
+    """
+    if box is None:
+        return None, None
+    if isinstance(box, CuboidConstraint):
+        return box.box_lengths, box.pbc
+    if isinstance(box, Box):
+        return np.asarray(box.lengths, dtype=np.float64), None
+    return np.asarray(box, dtype=np.float64), None

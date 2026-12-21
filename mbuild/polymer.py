@@ -301,6 +301,14 @@ class Polymer(Compound):
             )
         if n < 1:
             raise ValueError("n must be 1 or more")
+        if coordinates is not None:
+            coordinates = np.asarray(coordinates, dtype=float)
+            n_sites = n * len(sequence) + sum(g is not None for g in self._end_groups)
+            if len(coordinates) < n_sites:
+                raise ValueError(
+                    f"coordinates has {len(coordinates)} sites, but the polymer "
+                    f"needs {n_sites} (one per monomer and end group)."
+                )
         head_and_tail_compounds = []
         repeat_compounds = []
 
@@ -328,27 +336,14 @@ class Polymer(Compound):
             if last_part is None:
                 first_part = this_part
                 if coordinates is not None:
-                    this_part.translate_to(coordinates[site_count])
                     this_part_head = this_part.labels[self._port_labels[1]].anchor
                     this_part_tail = this_part.labels[self._port_labels[0]].anchor
-                    if this_part_tail == this_part_head:
-                        # no need for any rotation
-                        pass
-                    else:
-                        v1 = this_part_head.pos - this_part_tail.pos
-                        v1 /= np.linalg.norm(v1)
-                        v2 = coordinates[site_count + 1] - coordinates[site_count]
-                        v2 /= np.linalg.norm(v2)
-                        normal = np.cross(v1, v2)
-                        angle = np.arccos(
-                            v1.dot(v2) / (np.linalg.norm(v1) * np.linalg.norm(v2))
-                        )
-                        if angle > np.pi / 2:
-                            angle = np.pi - angle
-                        # Center of mass needs to be at origin for rotation
-                        this_part.translate_to((0, 0, 0))
-                        this_part.rotate(around=normal, theta=angle)
-                    this_part.translate_to(coordinates[site_count])
+                    _align_to_path(
+                        this_part,
+                        this_part_head.pos - this_part_tail.pos,
+                        _path_tangent(coordinates, site_count),
+                        coordinates[site_count],
+                    )
             else:
                 # Capture the tail anchor before force_overlap removes the port.
                 this_part_tail = this_part.labels[self._port_labels[0]].anchor
@@ -361,33 +356,13 @@ class Polymer(Compound):
                     bond_order=float(seq_bond_order[seq_item]),
                 )
                 if coordinates is not None:
-                    try:
-                        this_part.translate_to(coordinates[site_count])
-                        this_part_head = this_part.labels[self._port_labels[1]].anchor
-                        # Get this parts head-tail vector (head port pos - tail port pos)
-                        if this_part_tail == this_part_head:
-                            pass
-                        else:
-                            v1 = this_part_head.pos - this_part_tail.pos
-                            v1 /= np.linalg.norm(v1)
-                            # v2 is the vector between the previous site pos and next site pos
-                            v2 = (
-                                coordinates[site_count + 1]
-                                - coordinates[site_count - 1]
-                            )
-                            v2 /= np.linalg.norm(v2)
-                            normal = np.cross(v1, v2)
-                            angle = np.arccos(
-                                v1.dot(v2) / (np.linalg.norm(v1) * np.linalg.norm(v2))
-                            )
-                            if angle > np.pi / 2:
-                                angle = np.pi - angle
-                            # Center of mass needs to be at origin for rotation
-                            this_part.translate_to((0, 0, 0))
-                            this_part.rotate(around=normal, theta=angle)
-                        this_part.translate_to(coordinates[site_count])
-                    except IndexError:
-                        pass
+                    this_part_head = this_part.labels[self._port_labels[1]].anchor
+                    _align_to_path(
+                        this_part,
+                        this_part_head.pos - this_part_tail.pos,
+                        _path_tangent(coordinates, site_count),
+                        coordinates[site_count],
+                    )
             last_part = this_part
             site_count += 1
             if n_added == n * len(sequence) - 1:
@@ -414,27 +389,17 @@ class Polymer(Compound):
                     bond_order=float(self._end_group_bond_orders[i]),
                 )
                 if coordinates is not None:
-                    head = anchor_particle.pos
-                    tail = compound.center
-                    v1 = head - tail
-                    v1 /= np.linalg.norm(v1)
-                    if i == 0:  # v2 is between first monomer 0 and end group
-                        end_group_index = 0
-                        v2 = coordinates[1] - coordinates[0]
-                    elif i == 1:  # v2 is between end group and last monomer
-                        end_group_index = -1
-                        v2 = coordinates[-1] - coordinates[-2]
-                    v2 /= np.linalg.norm(v2)
-                    normal = np.cross(v1, v2)
-                    angle = np.arccos(
-                        v1.dot(v2) / (np.linalg.norm(v1) * np.linalg.norm(v2))
+                    # The end group's anchor points toward its neighboring monomer.
+                    if i == 0:
+                        position, neighbor = coordinates[0], coordinates[1]
+                    else:
+                        position, neighbor = coordinates[-1], coordinates[-2]
+                    _align_to_path(
+                        compound,
+                        anchor_particle.pos - compound.center,
+                        neighbor - position,
+                        position,
                     )
-                    if angle > np.pi / 2:
-                        angle = np.pi - angle
-                    # Center of mass needs to be at origin for rotation
-                    compound.translate_to((0, 0, 0))
-                    compound.rotate(around=normal, theta=angle)
-                    compound.translate_to(coordinates[end_group_index])
 
                 head_and_tail_compounds.append(compound)
                 head_tail[i] = None
@@ -511,9 +476,11 @@ class Polymer(Compound):
             The string to look for in monomer.tags that decides which particle to attach as the head.
         tail_tag : str, default "tail"
             The string to look for in monomer.tags that decides which particle to attach as the head.
-        separation : float, units nm
+        separation : float, optional, default None, units nm
             The bond length desired at the monomer-monomer bonding site.
-            (separation / 2) is used to set the length of each port
+            (separation / 2) is used to set the length of each port.
+            If None, the bond length from each tagged particle to one of its
+            hydrogens is used.
         head_orientation : array-like, shape=(3,),
             default=None
             Vector along which to orient the port
@@ -547,10 +514,13 @@ class Polymer(Compound):
                 head_orientation = np.cross(np.random.randn(3), bond_vectors[0])
             head_orientation /= np.linalg.norm(head_orientation)
 
+        head_separation = separation
+        if head_separation is None:
+            head_separation = _default_separation(head, head_hydrogens, head_tag)
         head_port = Port(
             anchor=head,
             orientation=head_orientation,
-            separation=separation / 2,
+            separation=head_separation / 2,
         )
         comp.add(head_port, label="up")
 
@@ -578,10 +548,13 @@ class Polymer(Compound):
                     tail_orientation = np.cross(np.random.randn(3), bond_vectors[0])
                 tail_orientation /= np.linalg.norm(tail_orientation)
 
+        tail_separation = separation
+        if tail_separation is None:
+            tail_separation = _default_separation(tail, tail_hydrogens, tail_tag)
         tail_port = Port(
             anchor=tail,
             orientation=tail_orientation,
-            separation=separation / 2,
+            separation=tail_separation / 2,
         )
         comp.add(tail_port, label="down")
 
@@ -631,8 +604,10 @@ class Polymer(Compound):
         bond_tag: str
             The string indicator enclosed with "{}" representing the bond-tag for connection.
             e.g. "*" if the compound is loaded from SMILES "CC{*}"
-        separation : float
+        separation : float, optional, default None
             The bond length (units nm) desired between monomer and end-group.
+            If None, the bond length from the tagged particle to one of its
+            hydrogens is used.
         orientation : array-like, shape=(3,), default None
             Vector along which to orient the port
             If `replace=True` and `orientation=None`, the orientation of the
@@ -675,6 +650,8 @@ class Polymer(Compound):
             orientation = np.sum(bond_vectors, axis=0)
             orientation /= np.linalg.norm(orientation)
 
+        if separation is None:
+            separation = _default_separation(head, head_hydrogens, bond_tag)
         head_port = Port(
             anchor=head,
             orientation=orientation,
@@ -817,27 +794,79 @@ class Polymer(Compound):
             )
 
         # Add end groups
-        if end_group_blocks:
-            for i, eg_block in enumerate(end_group_blocks[:2]):
-                smiles_with_star, (head_tag, tail_tag) = _parse_tagged_smiles(
-                    eg_block, bond_desc
+        if len(end_group_blocks) > 2:
+            raise ValueError(
+                f"Found {len(end_group_blocks)} end groups; a linear polymer has at most 2."
+            )
+        open_labels = ["head", "tail"]
+        for eg_block in end_group_blocks:
+            tagged_smiles, (head_tag, tail_tag) = _parse_tagged_smiles(
+                eg_block, bond_desc
+            )
+            eg_compound = load(tagged_smiles, smiles=True)
+            bond_tag = head_tag or tail_tag
+            # The head end group bonds to the first monomer's head (``<``), so it carries ``>``.
+            if bond_tag in (">", "[>]"):
+                label = "head"
+            elif bond_tag in ("<", "[<]"):
+                label = "tail"
+            else:
+                label = open_labels[0]
+            if label not in open_labels:
+                raise ValueError(
+                    f"More than one end group was assigned to the {label} of the polymer."
                 )
-                eg_compound = load(smiles_with_star, smiles=True)
-                if head_tag is None:
-                    bond_tag = tail_tag
-                    label = "tail"
-                else:
-                    bond_tag = head_tag
-                    label = "head"
-                polymer.add_end_groups(
-                    compound=eg_compound,
-                    bond_tag=bond_tag,
-                    separation=bond_separation,
-                    label=label,
-                    duplicate=False,
-                )
+            open_labels.remove(label)
+            polymer.add_end_groups(
+                compound=eg_compound,
+                bond_tag=bond_tag,
+                separation=bond_separation,
+                label=label,
+                duplicate=False,
+            )
 
         return polymer
+
+
+def _path_tangent(coordinates, index):
+    """Return the direction of the path at ``index`` (central difference)."""
+    last = len(coordinates) - 1
+    return coordinates[min(index + 1, last)] - coordinates[max(index - 1, 0)]
+
+
+def _align_to_path(compound, vector, direction, position):
+    """Rotate ``compound`` so ``vector`` points along ``direction``, then center it at ``position``.
+
+    No rotation is applied when either vector has zero length.
+    """
+    compound.translate_to((0, 0, 0))
+    v_norm = np.linalg.norm(vector)
+    d_norm = np.linalg.norm(direction)
+    if v_norm > 1e-10 and d_norm > 1e-10:
+        v1 = vector / v_norm
+        v2 = direction / d_norm
+        cos_angle = np.clip(v1.dot(v2), -1.0, 1.0)
+        normal = np.cross(v1, v2)
+        if np.linalg.norm(normal) < 1e-8:
+            if cos_angle < 0:
+                # Antiparallel: rotate by pi around any axis perpendicular to v1.
+                trial = np.array([1.0, 0.0, 0.0])
+                if abs(v1[0]) > 0.9:
+                    trial = np.array([0.0, 1.0, 0.0])
+                compound.rotate(around=np.cross(v1, trial), theta=np.pi)
+        else:
+            compound.rotate(around=normal, theta=np.arccos(cos_angle))
+    compound.translate_to(position)
+
+
+def _default_separation(anchor, hydrogens, tag):
+    """Return the anchor's bond length to the first of ``hydrogens``."""
+    if not hydrogens:
+        raise ValueError(
+            f"The particle tagged {tag!r} has no hydrogens to take a bond length "
+            "from. Pass `separation` explicitly."
+        )
+    return np.linalg.norm(hydrogens[0].pos - anchor.pos)
 
 
 # ---------------------------------------------------------------------------
@@ -864,7 +893,7 @@ def _split_monomers(inner: str):
     bond_descriptor : str
         The bonding descriptor used (e.g. ``"$"``).
     raw_monomer_blocks : list[str]
-        Each comma-separated block, still containing bonding descriptors.
+        Each repeat-unit and end-group block, still containing bonding descriptors.
     """
     # Determine the bonding descriptor (take the first match)
     match = _BOND_DESC_RE.search(inner)
@@ -872,19 +901,18 @@ def _split_monomers(inner: str):
         raise ValueError(f"No bonding descriptor found in BigSMILES string: {inner}")
     bond_desc = match.group(0)
 
-    # Split on commas that are *outside* of square brackets / parentheses
-    # For most practical BigSMILES strings a simple split works.
-    blocks = inner.split(",")
+    # Repeat units are separated by commas; end groups follow a semicolon.
+    blocks = re.split(r"[,;]", inner)
     return bond_desc, [b.strip() for b in blocks if b.strip()]
 
 
 def _parse_tagged_smiles(block: str, bond_desc: str) -> tuple[str, list]:
     """Replace every bonding descriptor in *block* with ``{tag}``.
 
-    The result is valid SMILES that mBuild can parse, where the tag
-    marks each bonding site. The bonding tags are ordered
-    (head, tail) and specifically tags are identified as head or tail if that's
-    in the tag. Return the symbols for use as well in the add_monomer method.
+    Returns the tagged SMILES and its ``[head, tail]`` descriptors. ``<`` is
+    always the head and ``>`` the tail, so conjugate descriptors bond across
+    monomers. Other descriptors fill the remaining slots in order. A block
+    with one descriptor leaves the other slot as None.
     """
     bond_symbols = _BOND_DESC_RE.findall(block)
     bonds = [None, None]  # Use list instead of tuple
@@ -909,4 +937,4 @@ def _parse_tagged_smiles(block: str, bond_desc: str) -> tuple[str, list]:
     # Replace bond descriptors with {tag}, keeping the original tag
     result = _BOND_DESC_RE.sub(lambda m: "{" + m.group(1) + "}", block)
 
-    return result, bond_symbols
+    return result, bonds

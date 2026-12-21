@@ -3,6 +3,7 @@ import logging
 import numpy as np
 
 from mbuild.exceptions import PathConvergenceError
+from mbuild.utils.periodic import nearest_image
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +49,7 @@ def get_second_point(state, existing_points, beads, check_path, next_step):
     if state.connectivity == "link-linear" and state.attach_index >= 0:
         pos1 = existing_points[-1]
         pos2 = nearest_image(
-            pos1, existing_points[state.attach_index], state.pbc, state.box_lengths
+            pos1, existing_points[state.attach_index], state.box_lengths, state.pbc
         )
     else:
         pos1 = None
@@ -80,10 +81,7 @@ def get_second_point(state, existing_points, beads, check_path, next_step):
         xyzs = state.bias(candidates=xyzs, coordinates=bias_points, names=bias_beads)
 
     if any(state.pbc):
-        xyzs = (
-            state.volume_constraint.mins
-            + np.mod(xyzs - state.volume_constraint.mins, state.box_lengths)
-        ).astype(np.float32)
+        xyzs = state.volume_constraint.wrap(xyzs).astype(np.float32)
 
     excluded_indices = state.excluded_indices()
     for xyz in xyzs:
@@ -208,8 +206,8 @@ def get_initial_point(state, existing_points, beads, check_path, next_step):
             pos2 = nearest_image(
                 pos1,
                 existing_points[state.attach_neighbor_index],
-                state.pbc,
                 state.box_lengths,
+                state.pbc,
             )
         else:
             pos1 = None  # will generate sphere of points around pos2
@@ -239,9 +237,7 @@ def get_initial_point(state, existing_points, beads, check_path, next_step):
         for i in range(len(xyzs)):
             xyz = xyzs[i]
             if any(state.pbc):
-                xyz = state.volume_constraint.mins + np.mod(
-                    xyz - state.volume_constraint.mins, state.box_lengths
-                )
+                xyz = state.volume_constraint.wrap(xyz)
             if check_path(  # check for overlaps
                 existing_points=existing_points,
                 new_point=xyz,
@@ -309,26 +305,24 @@ def get_initial_point(state, existing_points, beads, check_path, next_step):
 
 
 def generate_trials(state):
-    """Use normal or uniform sampling on angles, isotropic trial vectors."""
+    """Draw a batch of bond angles and random directions for trial moves.
+
+    The outputs are passed to ``next_step`` to build candidate sites.
+
+    Parameters
+    ----------
+    state : RandomWalkState
+        Supplies the angle sampler, rng, and ``trial_batch_size``.
+
+    Returns
+    -------
+    thetas : np.ndarray (trial_batch_size,) of float32
+        Bond angles in radians.
+    r : np.ndarray (trial_batch_size, 3) of float32
+        Random vectors. Only their direction is used.
+    """
     thetas = state.angles.sample(size=state.trial_batch_size).astype(np.float32)
     # Only the direction of r is used; normal sampling is isotropic, giving a
     # uniform azimuth around the chain direction.
     r = state.rng.normal(size=(state.trial_batch_size, 3)).astype(np.float32)
     return thetas, r
-
-
-def nearest_image(pos1, pos2, pbc, box_lengths):
-    """Return the periodic image of pos2 closest to pos1.
-
-    Stored coordinates are wrapped, but next_step measures the bond angle
-    from pos2 - pos1, so pos2 must sit on the same side of the box as pos1.
-    """
-    if not any(pbc):
-        return pos2
-    delta = pos2 - pos1
-    delta[pbc] -= np.round(delta[pbc] / box_lengths[pbc]) * box_lengths[pbc]
-    return pos1 + delta
-
-
-def generate_crosslink_init_points():
-    pass

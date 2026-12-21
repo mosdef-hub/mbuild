@@ -15,9 +15,7 @@ from mbuild.utils.io import (
     get_fn,
     has_coxeter,
     has_foyer,
-    has_freud,
     has_hoomd,
-    has_intermol,
     has_mdtraj,
     has_networkx,
     has_openbabel,
@@ -238,6 +236,136 @@ class TestCompound(BaseTest):
         comp = mb.Compound(name="_A")
         with pytest.raises(MBuildError):
             comp.to_rdkit()
+
+    @pytest.mark.skipif(not has_rdkit, reason="RDKit is not installed")
+    def test_to_rdkit_unlabeled_has_no_residue_info(self, methane):
+        rdmol = methane.to_rdkit()
+        assert all(atom.GetPDBResidueInfo() is None for atom in rdmol.GetAtoms())
+
+    @pytest.mark.skipif(not has_rdkit, reason="RDKit is not installed")
+    def test_to_rdkit_pdb_residue_info_multichain_and_insertion_code(self):
+        system = mb.Compound(name="protein")
+
+        chain_a = mb.Compound(name="chain_A")
+        chain_a.chain_id = "A"
+
+        ala_a = mb.Compound(name="ALA")
+        ala_a.residue_number = 5
+        ala_a.add(mb.Compound(name="N", element="N", pos=[0.0, 0.0, 0.0]))
+        ala_a.add(mb.Compound(name="CA", element="C", pos=[0.145, 0.0, 0.0]))
+        chain_a.add(ala_a)
+
+        gly_a = mb.Compound(name="GLY")
+        gly_a.residue_number = 5
+        gly_a.insertion_code = "A"
+        gly_a.add(mb.Compound(name="N", element="N", pos=[0.3, 0.0, 0.0]))
+        chain_a.add(gly_a)
+
+        water_a = mb.Compound(name="HOH")
+        water_a.residue_number = 101
+        water_a.add(mb.Compound(name="O", element="O", pos=[0.6, 0.0, 0.0]))
+        chain_a.add(water_a)
+
+        chain_b = mb.Compound(name="chain_B")
+        chain_b.chain_id = "B"
+
+        ala_b = mb.Compound(name="ALA")
+        ala_b.residue_number = 5
+        ala_b.add(mb.Compound(name="CA", element="C", pos=[0.0, 0.5, 0.0]))
+        chain_b.add(ala_b)
+
+        system.add([chain_a, chain_b])
+
+        rdmol = system.to_rdkit()
+        records = []
+        for atom in rdmol.GetAtoms():
+            info = atom.GetPDBResidueInfo()
+            assert info is not None
+            records.append(
+                (
+                    info.GetSerialNumber(),
+                    info.GetName(),
+                    info.GetResidueName(),
+                    info.GetResidueNumber(),
+                    info.GetChainId(),
+                    info.GetInsertionCode(),
+                    info.GetIsHeteroAtom(),
+                )
+            )
+
+        assert records == [
+            (1, "N", "ALA", 5, "A", "", False),
+            (2, "CA", "ALA", 5, "A", "", False),
+            (3, "N", "GLY", 5, "A", "A", False),
+            (4, "O", "HOH", 101, "A", "", True),
+            (5, "CA", "ALA", 5, "B", "", False),
+        ]
+
+    @pytest.mark.skipif(not has_rdkit, reason="RDKit is not installed")
+    def test_to_rdkit_pdb_residue_info_no_chain_and_particle_owner(self):
+        res = mb.Compound(name="LIG")
+        res.residue_number = 42
+        res.add(mb.Compound(name="C1", element="C", pos=[0.0, 0.0, 0.0]))
+
+        ion = mb.Compound(name="ZN", element="Zn", pos=[0.5, 0.0, 0.0])
+        ion.residue_number = 200
+        ion.chain_id = "C"
+
+        system = mb.Compound(name="complex")
+        system.add([res, ion])
+
+        rdmol = system.to_rdkit()
+        lig_info = rdmol.GetAtomWithIdx(0).GetPDBResidueInfo()
+        assert lig_info.GetName() == "C1"
+        assert lig_info.GetResidueName() == "LIG"
+        assert lig_info.GetResidueNumber() == 42
+        assert lig_info.GetChainId() == ""
+        assert lig_info.GetInsertionCode() == ""
+        assert lig_info.GetIsHeteroAtom() is True
+
+        ion_info = rdmol.GetAtomWithIdx(1).GetPDBResidueInfo()
+        assert ion_info.GetName() == "ZN"
+        assert ion_info.GetResidueName() == "ZN"
+        assert ion_info.GetResidueNumber() == 200
+        assert ion_info.GetChainId() == "C"
+        assert ion_info.GetInsertionCode() == ""
+        assert ion_info.GetIsHeteroAtom() is True
+
+    @pytest.mark.skipif(not has_rdkit, reason="RDKit is not installed")
+    @pytest.mark.parametrize(
+        "resname,smiles,expected_charge",
+        [
+            ("ALA", "C[C@@H]([NH3+])C(=O)[O-]", 0),
+            ("LYS", "N[C@@H](CCCC[NH3+])C(=O)O", 1),
+            ("ASP", "N[C@@H](CC(=O)[O-])C(=O)O", -1),
+        ],
+    )
+    def test_to_rdkit_charged_residue_sanitizes_without_implicit_hs(
+        self, resname, smiles, expected_charge
+    ):
+        from rdkit import Chem
+
+        residue = mb.load(smiles, smiles=True, backend="rdkit")
+        residue.name = resname
+        residue.residue_number = 7
+        chain = mb.Compound(name="chain_A")
+        chain.chain_id = "A"
+        chain.add(residue)
+
+        rdmol = chain.to_rdkit()
+        Chem.SanitizeMol(rdmol)
+
+        assert all(atom.GetNumImplicitHs() == 0 for atom in rdmol.GetAtoms())
+        assert (
+            sum(atom.GetFormalCharge() for atom in rdmol.GetAtoms()) == expected_charge
+        )
+        for atom in rdmol.GetAtoms():
+            info = atom.GetPDBResidueInfo()
+            assert info is not None
+            assert info.GetResidueName() == resname
+            assert info.GetResidueNumber() == 7
+            assert info.GetChainId() == "A"
+            assert info.GetIsHeteroAtom() is False
 
     def test_n_direct_bonds_parent(self, ethane):
         with pytest.raises(MBuildError):
@@ -805,42 +933,89 @@ class TestCompound(BaseTest):
         assert sum([1 for x in group if x.name == "H"]) == 3
         assert sum([1 for x in group if x.name == "C"]) == 1
 
+    def test_particles_in_range_sorted_uncapped(self):
+        system = mb.Compound()
+        for x in np.linspace(0.0, 0.29, 30):
+            system.add(mb.Compound(name="A", pos=[x, 0.0, 0.0]))
+        group = system.particles_in_range(system[0], 0.3)
+        assert len(group) == 30
+        assert list(group) == list(system.particles())
+        assert system.box is None
+
+    def test_particles_in_range_periodic(self):
+        system = mb.Compound()
+        system.add(mb.Compound(name="A", pos=[0.05, 0.5, 0.5]))
+        system.add(mb.Compound(name="A", pos=[0.95, 0.5, 0.5]))
+        system.box = mb.Box([1, 1, 1])
+        system.periodicity = (True, True, True)
+        assert len(system.particles_in_range(system[0], 0.15)) == 2
+        system.periodicity = (False, False, False)
+        assert len(system.particles_in_range(system[0], 0.15)) == 1
+
     def test_generate_bonds(self, ch3):
         ch3.generate_bonds("H", "H", dmin=0.01, dmax=2.0)
         assert ch3.n_bonds == 3 + 3
 
-    @pytest.mark.skipif(not has_freud, reason="Freud not installed.")
-    def test_freud_generated_bonds_periodicity(self, ch3):
+    def test_generate_bonds_no_box_unchanged(self, ch3):
+        assert ch3.box is None
+        ch3.generate_bonds("H", "H", dmin=0.01, dmax=0.2)
+        assert ch3.n_bonds == 3 + 3
+        assert ch3.box is None
+
+    def test_generate_bonds_periodicity(self, ch3):
         bounding_box = ch3.get_boundingbox()
 
         ch3_clone = mb.clone(ch3)
         ch3_clone.box = mb.Box(lengths=[max(bounding_box.lengths) + 1] * 3)
         ch3_clone.periodicity = (True, True, True)
-        ch3_clone.freud_generate_bonds("H", "H", dmin=0.01, dmax=0.2)
+        ch3_clone.generate_bonds("H", "H", dmin=0.01, dmax=0.2)
         assert ch3_clone.n_bonds == 3 + 3
 
         ch3_clone2 = mb.clone(ch3)
         ch3_clone2.box = mb.Box(lengths=[max(bounding_box.lengths) + 1] * 3)
         ch3_clone2.periodicity = (True, True, False)
-        ch3_clone2.freud_generate_bonds("H", "H", dmin=0.01, dmax=0.2)
+        ch3_clone2.generate_bonds("H", "H", dmin=0.01, dmax=0.2)
         assert ch3_clone2.n_bonds == 3 + 3
 
-    @pytest.mark.skipif(not has_freud, reason="Freud not installed.")
-    def test_freud_generate_bonds(self, ch3):
-        bounding_box = ch3.get_boundingbox()
-        ch3.box = mb.Box(lengths=[max(bounding_box.lengths) + 1] * 3)
-        ch3.freud_generate_bonds("H", "H", dmin=0.01, dmax=0.2)
+    def test_generate_bonds_across_boundary(self):
+        system = mb.Compound()
+        system.add(mb.Compound(name="C", element="C", pos=[0.05, 0.5, 0.5]))
+        system.add(mb.Compound(name="C", element="C", pos=[0.95, 0.5, 0.5]))
+        system.box = mb.Box([1, 1, 1])
+        system.periodicity = (True, True, True)
+        system.generate_bonds("C", "C", dmin=0.0, dmax=0.15)
+        assert system.n_bonds == 1
+
+        system.periodicity = (False, False, False)
+        system.remove_bond(next(iter(system.bonds())))
+        system.generate_bonds("C", "C", dmin=0.0, dmax=0.15)
+        assert system.n_bonds == 0
+
+    def test_generate_bonds_more_than_20_neighbors(self):
+        center = mb.Compound(name="A", element="C", pos=[0.0, 0.0, 0.0])
+        system = mb.Compound([center])
+        for x, y, z in np.random.default_rng(0).uniform(-0.1, 0.1, (30, 3)):
+            system.add(mb.Compound(name="B", element="H", pos=[x, y, z]))
+        system.generate_bonds("A", "B", dmin=0.0, dmax=0.2)
+        assert system.n_bonds == 30
+
+    def test_generate_bonds_triclinic(self, ch3):
+        ch3.box = mb.Box(lengths=[2.0, 2.0, 2.0], angles=[90.0, 90.0, 120.0])
+        ch3.periodicity = (True, True, True)
+        ch3.generate_bonds("H", "H", dmin=0.01, dmax=0.2)
         assert ch3.n_bonds == 3 + 3
 
-    @pytest.mark.skipif(not has_freud, reason="Freud not installed.")
-    def test_freud_generate_bonds_expected(self, ch3):
+    def test_generate_bonds_expected(self, ch3):
         bounding_box = ch3.get_boundingbox()
         ch3.box = mb.Box(lengths=[max(bounding_box.lengths) + 1] * 3)
-        ch3.freud_generate_bonds("H", "H", dmin=0.01, dmax=0.1)
+        ch3.generate_bonds("H", "H", dmin=0.01, dmax=0.1)
         assert ch3.n_bonds == 3
 
-    @pytest.mark.skipif(not has_freud, reason="Freud not installed.")
-    def test_freud_generate_bonds_mixed(self):
+    def test_generate_bonds_missing_name(self, ch3):
+        ch3.generate_bonds("H", "N", dmin=0.0, dmax=1.0)
+        assert ch3.n_bonds == 3
+
+    def test_generate_bonds_mixed(self):
         carbon_atom = mb.Compound(name="C", element="C")
 
         grid_pattern = mb.Grid3DPattern(2, 2, 2)
@@ -854,7 +1029,7 @@ class TestCompound(BaseTest):
                 child.name = "O"
                 child.element = "O"
 
-        co_system.freud_generate_bonds(name_a="C", name_b="O", dmin=0.0, dmax=0.16)
+        co_system.generate_bonds(name_a="C", name_b="O", dmin=0.0, dmax=0.16)
         assert co_system.n_bonds == 4
 
     def test_remove_from_box(self, ethane):
@@ -1284,7 +1459,6 @@ class TestCompound(BaseTest):
         assert p3ht1.n_particles == 33
         assert p3ht1.n_bonds == 33
 
-    @pytest.mark.skipif(not has_openbabel, reason="Open Bable package not installed")
     def test_to_smiles(self, ethane, benzene):
         # Test predefined molecule
         eth_smiles = "CC"
@@ -1297,6 +1471,19 @@ class TestCompound(BaseTest):
         for smiles in ["CCO", "CC(O)O", "Cc1ccccc1"]:
             compound = mb.load(smiles, smiles=True)
             assert compound.to_smiles() == smiles
+
+        aspirin = "CC(=O)Oc1ccccc1C(=O)O"
+        assert mb.load(aspirin, smiles=True).to_smiles() == aspirin
+
+    def test_to_smiles_charged(self):
+        acetate = mb.load("CC(=O)[O-]", smiles=True)
+        for bond in acetate.bonds():
+            acetate.bond_graph.edges[bond]["bond_order"] = 0.0
+        assert acetate.to_smiles() == "CC(=O)[O-]"
+
+    def test_to_smiles_invalid_backend(self, ethane):
+        with pytest.raises(NotImplementedError):
+            ethane.to_smiles(backend="foo")
 
     @pytest.mark.parametrize("extension", [(".xyz"), (".pdb"), (".mol2"), (".gro")])
     def test_update_coordinates(self, ethane, extension):
@@ -1440,41 +1627,6 @@ class TestCompound(BaseTest):
         trajectory = compound.to_trajectory(box=tilted_box)
         assert np.all(np.isclose(trajectory.unitcell_lengths, [2.0, 2.0, 2.0]))
         assert np.all(np.isclose(trajectory.unitcell_angles, [60.0, 80.0, 100.0]))
-
-    @pytest.mark.skipif(not has_intermol, reason="InterMol is not installed")
-    def test_intermol_conversion1(self, ethane, h2o):
-        compound = Compound([ethane, h2o])
-
-        intermol_system = compound.to_intermol()
-        assert len(intermol_system.molecule_types) == 1
-        assert "Compound" in intermol_system.molecule_types
-        assert len(intermol_system.molecule_types["Compound"].bond_forces) == 9
-
-        assert len(intermol_system.molecule_types["Compound"].molecules) == 1
-        molecules = list(intermol_system.molecule_types["Compound"].molecules)
-        assert len(molecules[0].atoms) == 11
-
-    @pytest.mark.skipif(not has_intermol, reason="InterMol is not installed")
-    def test_intermol_conversion2(self, ethane, h2o):
-        # 2 distinct Ethane objects.
-        compound = Compound([ethane, mb.clone(ethane), h2o])
-
-        molecule_types = [ethane.name, h2o.name]
-        intermol_system = compound.to_intermol(molecule_types=molecule_types)
-        assert len(intermol_system.molecule_types) == 2
-        assert "Ethane" in intermol_system.molecule_types
-        assert "H2O" in intermol_system.molecule_types
-
-        assert len(intermol_system.molecule_types["Ethane"].bond_forces) == 7
-        assert len(intermol_system.molecule_types["H2O"].bond_forces) == 2
-
-        assert len(intermol_system.molecule_types["Ethane"].molecules) == 2
-        ethanes = list(intermol_system.molecule_types["Ethane"].molecules)
-        assert len(ethanes[0].atoms) == len(ethanes[1].atoms) == 8
-
-        assert len(intermol_system.molecule_types["H2O"].molecules) == 1
-        h2os = list(intermol_system.molecule_types["H2O"].molecules)
-        assert len(h2os[0].atoms) == 3
 
     @pytest.mark.skipif(not has_coxeter, reason="coxeter is not installed")
     def test_coxeter_conversion(self):
@@ -1814,6 +1966,18 @@ class TestCompound(BaseTest):
         assert round(compound.min_periodic_distance(C_pos[0], C_pos[1]), 2) == 0.14
         compound.box = Box(lengths=[0.2, 0.2, 0.2], angles=[90, 90, 90])
         assert round(compound.min_periodic_distance(C_pos[0], C_pos[1]), 2) == 0.06
+
+    def test_min_periodic_dist_multiple_box_lengths(self):
+        compound = Compound()
+        compound.box = Box(lengths=[2.0, 2.0, 2.0], angles=[90, 90, 90])
+        dist = compound.min_periodic_distance(
+            np.array([0.0, 0.0, 0.0]), np.array([4.5, 0.0, 0.0])
+        )
+        assert np.isclose(dist, 0.5)
+        dists = compound.min_periodic_distance(
+            np.array([0.0, 0.0, 0.0]), np.array([[1.5, 0.0, 0.0], [0.0, 3.8, 0.0]])
+        )
+        assert np.allclose(dists, [0.5, 0.2])
 
     def test_bond_graph(self, ch3):
         compound = Compound()
@@ -2351,17 +2515,15 @@ class TestCompound(BaseTest):
         assert (np.diff(np.vstack(pos).reshape(len(pos), -1), axis=0) == 0).all()
 
     @pytest.mark.skipif(not has_openbabel, reason="Pybel is not installed")
-    def test_get_smiles(self):
+    def test_to_smiles_pybel(self):
         test_strings = ["CCO", "CCCCCCCC", "c1ccccc1", "CC(=O)Oc1ccccc1C(=O)O"]
         for test_string in test_strings:
             my_cmp = mb.load(test_string, smiles=True, backend="pybel")
+            smiles = my_cmp.to_smiles(backend="pybel")
             if test_string == "CC(=O)Oc1ccccc1C(=O)O":
-                try:
-                    assert my_cmp.get_smiles() == test_string
-                except AssertionError:
-                    assert my_cmp.get_smiles() == "CC(=O)OC1=C([CH][CH][CH][CH]1)C(=O)O"
+                assert smiles in (test_string, "CC(=O)OC1=C([CH][CH][CH][CH]1)C(=O)O")
             else:
-                assert my_cmp.get_smiles() == test_string
+                assert smiles == test_string
 
     @pytest.mark.skipif(not has_openbabel, reason="Pybel is not installed")
     def test_sdf(self, methane):
