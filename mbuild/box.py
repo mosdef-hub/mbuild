@@ -161,7 +161,7 @@ class Box:
     @property
     def box_parameters(self):
         """Lengths and tilt factors of the box."""
-        return self.Lx, self.Ly, self.Lz, self.xy, self.xz, self.xy
+        return self.Lx, self.Ly, self.Lz, self.xy, self.xz, self.yz
 
     @property
     def Lx(self):

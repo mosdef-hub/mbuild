@@ -98,6 +98,7 @@ class TestBox(BaseTest):
             ([1, 1, 1], [0.0, 0.0, 0.0], [90, 90, 90]),
             ([1.0, 1.0, 1.0], [-0.57735, 0.0, 0.0], [90.0, 90.0, 120.0]),
             ([3.0, 3.0, 1.0], [-0.57735, 0.0, 0.0], [90.0, 90.0, 120.0]),
+            ([3.0, 3.0, 1.0], [0.0, 0.0, -0.57735], [120.0, 90.0, 90.0]),
         ],
     )
     def test_lengths_tilt_factors(self, lengths, tilt_factors, angles):
@@ -107,6 +108,7 @@ class TestBox(BaseTest):
         )
         assert np.all(np.isclose(box.lengths, lengths))
         assert np.all(np.isclose(box.tilt_factors, tilt_factors))
+        assert np.all(np.isclose(box.box_parameters, lengths + tilt_factors))
         assert np.all(np.isclose(box.angles, angles))
 
     @pytest.mark.parametrize(
