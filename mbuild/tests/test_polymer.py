@@ -104,3 +104,70 @@ class TestPolymer(BaseTest):
         assert n_elements["H"] == n * len(sequence)
         assert n_elements["O"] == n * len(sequence)
         assert abba.n_bonds == n * 2 * len(sequence) + (n * len(sequence) - 1)
+
+    def test_add_monomer_and_end_groups_with_existing_ports(self, ch2, ester):
+        n = 5
+        chain = Polymer()
+        chain.add_monomer(ch2)
+        chain.add_end_groups(ester)
+        chain.build(n=n)
+        assert len(chain.children) == n + 2
+        assert chain.children[-1].name == "Ester"
+        assert chain.children[-2].name == "Ester"
+        assert len(chain.available_ports()) == 0
+
+    def test_add_monomer_existing_ports_single_bead(self):
+        class _CH2(mb.Compound):
+            def __init__(self):
+                super().__init__(name="_CH2")
+                bead = mb.Compound(name="_CH2")
+                self.add(bead)
+                self.add(
+                    mb.Port(anchor=bead, orientation=[0, 0, 1], separation=0.07),
+                    label="up",
+                )
+                self.add(
+                    mb.Port(anchor=bead, orientation=[0, 0, -1], separation=0.07),
+                    label="down",
+                )
+
+        chain = Polymer()
+        chain.add_monomer(_CH2())
+        chain.build(n=5, add_hydrogens=False)
+        assert chain.n_particles == 5
+        assert chain.n_bonds == 4
+        assert len(chain.available_ports()) == 2
+
+    def test_add_monomer_existing_ports_errors(self, ch2):
+        chain = Polymer()
+        ethane = mb.load("CC", smiles=True)
+        with pytest.raises(ValueError, match="No port named 'up'"):
+            chain.add_monomer(ethane)
+
+        with pytest.raises(
+            mb.exceptions.MBuildError, match='Label "up" already exists'
+        ):
+            chain.add_monomer(
+                ch2,
+                indices=[0, 0],
+                orientation=[[0, 1, 0], [0, -1, 0]],
+                separation=0.15,
+                replace=False,
+            )
+
+    def test_add_end_groups_existing_ports_errors(self, ester):
+        chain = Polymer()
+        ethane = mb.load("CC", smiles=True)
+        with pytest.raises(ValueError, match="No port named 'up'"):
+            chain.add_end_groups(ethane)
+
+        with pytest.raises(
+            mb.exceptions.MBuildError, match='Label "up" already exists'
+        ):
+            chain.add_end_groups(
+                ester,
+                index=0,
+                orientation=[0, 1, 0],
+                separation=0.15,
+                replace=False,
+            )

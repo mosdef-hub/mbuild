@@ -12,6 +12,7 @@ from mbuild.coordinate_transform import (
     y_axis_transform,
     z_axis_transform,
 )
+from mbuild.exceptions import MBuildError
 from mbuild.lib.atoms import H
 from mbuild.port import Port
 from mbuild.utils.validation import assert_port_exists
@@ -234,7 +235,7 @@ class Polymer(Compound):
     def add_monomer(
         self,
         compound,
-        indices,
+        indices=None,
         separation=None,
         orientation=None,
         replace=True,
@@ -272,11 +273,13 @@ class Polymer(Compound):
         ----------
         compound : mbuild.Compound
             A compound of the individual monomer
-        indices : list of int of length 2
+        indices : list of int of length 2, optional, default=None
             The particle indices of compound that represent the polymer
             bonding sites. You can specify the indices of particles that will
             be replaced by the polymer bond, or indices of particles that act
-            as the bonding sites. See the 'replace' parameter notes.
+            as the bonding sites. See the 'replace' parameter notes. If
+            ``None``, ``compound`` must already contain ``"up"`` and ``"down"``
+            ports, which will be used as-is.
         separation : float, units nm
             The bond length desired at the monomer-monomer bonding site.
             (separation / 2) is used to set the length of each port
@@ -303,19 +306,23 @@ class Polymer(Compound):
         port_labels = ["up", "down"]
         comp = clone(compound)
 
-        for idx, label, _orientation in zip(indices, port_labels, orientation):
-            _add_port(comp, label, idx, separation, _orientation, replace)
-        if replace:
-            remove_atom1 = comp[indices[0]]
-            remove_atom2 = comp[indices[1]]
-            comp.remove(remove_atom1)
-            comp.remove(remove_atom2)
+        if indices is None:
+            for label in port_labels:
+                assert_port_exists(label, comp)
+        else:
+            for idx, label, _orientation in zip(indices, port_labels, orientation):
+                _add_port(comp, label, idx, separation, _orientation, replace)
+            if replace:
+                remove_atom1 = comp[indices[0]]
+                remove_atom2 = comp[indices[1]]
+                comp.remove(remove_atom1)
+                comp.remove(remove_atom2)
         self._monomers.append(comp)
 
     def add_end_groups(
         self,
         compound,
-        index,
+        index=None,
         separation=None,
         orientation=None,
         replace=True,
@@ -338,12 +345,13 @@ class Polymer(Compound):
         ----------
         compound : mbuild.Compound
             A compound of the end group structure
-        index : int
+        index : int, optional, default=None
             The particle index in compound that represents the bonding
             site between the end group and polymer.
             You can specify the index of a particle that will
             be replaced by the polymer bond or that acts as the bonding site.
-            See the `replace` parameter notes.
+            See the `replace` parameter notes. If ``None``, ``compound`` must
+            already contain an ``"up"`` port, which will be used as-is.
         separation : float
             The bond length (units nm) desired between monomer and end-group.
         orientation : array-like, shape=(3,), default None
@@ -373,19 +381,24 @@ class Polymer(Compound):
             `add_end_groups()` a second time to add another end group.
         """
         comp = clone(compound)
-        separation = _add_port(comp, "up", index, separation, orientation, replace)
-        if replace:
-            comp.remove(comp[index])
+        if index is None:
+            assert_port_exists("up", comp)
+            headtail_sep = separation / 2 if separation is not None else None
+        else:
+            separation = _add_port(comp, "up", index, separation, orientation, replace)
+            if replace:
+                comp.remove(comp[index])
+            headtail_sep = separation / 2
         if duplicate:
             self._end_groups = [comp, clone(comp)]
-            self._headtail = [separation / 2, separation / 2]
+            self._headtail = [headtail_sep, headtail_sep]
         else:
             if label.lower() == "head":
                 self._end_groups[0] = comp
-                self._headtail[0] = separation / 2
+                self._headtail[0] = headtail_sep
             elif label.lower() == "tail":
                 self._end_groups[1] = comp
-                self._headtail[1] = separation / 2
+                self._headtail[1] = headtail_sep
             else:
                 raise ValueError("Label must be 'head' or 'tail'")
 
@@ -443,6 +456,12 @@ def _add_port(compound, label, idx, separation, orientation=None, replace=True):
     else:
         anchor = compound[idx]
 
+    if label in compound.labels:
+        raise MBuildError(
+            f'Label "{label}" already exists in {compound}. '
+            "If the compound already has ports, omit `indices`/`index` "
+            "(pass None) to use the existing ports."
+        )
     port = Port(
         anchor=anchor,
         orientation=orientation,
