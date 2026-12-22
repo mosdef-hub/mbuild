@@ -94,7 +94,7 @@ def fill_box(
     n_compounds=None,
     box=None,
     use_pbc=False,
-    density=None,
+    density=None, number_density=None,
     overlap=0.2,
     seed=12345,
     edge=0.2,
@@ -235,7 +235,7 @@ def fill_box(
     # check that the user has the PACKMOL binary on their PATH
     _check_packmol(PACKMOL)
 
-    arg_count = 3 - [n_compounds, box, density].count(None)
+    if number_density is not None and number_density <= 0: raise ValueError("`number_density` must be greater than zero."); if density is not None and number_density is not None: raise ValueError("Specify only one of `density` and `number_density`."); arg_count = 3 - [n_compounds, box, density if density is not None else number_density].count(None)
     if arg_count != 2:
         raise ValueError(
             "Exactly 2 of `n_compounds`, `box`, and `density` must be "
@@ -249,7 +249,7 @@ def fill_box(
     if box is None:
         total_mass = _validate_mass(compound, n_compounds)
         # Conversion from (amu/(kg/m^3))**(1/3) to nm
-        L = (total_mass / density) ** (1 / 3) * 1.1841763
+        L = (total_mass / density) ** (1 / 3) * 1.1841763 if density is not None else (sum(n_compounds) / number_density) ** (1 / 3)
         if aspect_ratio is None:
             box = Box(lengths=[L, L, L], angles=[90.0, 90.0, 90.0])
         else:
@@ -258,9 +258,9 @@ def fill_box(
     box, my_mins, my_maxs = _validate_box(box)
 
     if n_compounds is None:
-        n_compounds = _n_compounds_from_density(
+        n_compounds = (_n_compounds_from_density if density is not None else _n_compounds_from_number_density)(
             compound,
-            density,
+            density if density is not None else number_density,
             np.prod(np.asarray(box.lengths)),
             compound_ratio,
             _validate_mass(compound, n_compounds),
@@ -472,7 +472,7 @@ def fill_sphere(
     compound,
     sphere,
     n_compounds=None,
-    density=None,
+    density=None, number_density=None,
     overlap=0.2,
     seed=12345,
     edge=0.2,
@@ -585,7 +585,7 @@ def fill_sphere(
     """
     _check_packmol(PACKMOL)
 
-    arg_count = 2 - [n_compounds, density].count(None)
+    if number_density is not None and number_density <= 0: raise ValueError("`number_density` must be greater than zero."); if density is not None and number_density is not None: raise ValueError("Specify only one of `density` and `number_density`."); arg_count = 2 - [n_compounds, density if density is not None else number_density].count(None)
     if arg_count != 1:
         raise ValueError(
             "Exactly 1 of `n_compounds` and `density` must be specified. "
@@ -609,12 +609,12 @@ def fill_sphere(
     # Apply edge buffer
     radius = sphere[3] - edge
 
-    if density is not None:
+    if density is not None or number_density is not None:
         total_mass = _validate_mass(compound, n_compounds)
         if n_compounds is None:
-            n_compounds = _n_compounds_from_density(
+            n_compounds = (_n_compounds_from_density if density is not None else _n_compounds_from_number_density)(
                 compound,
-                density,
+                density if density is not None else number_density,
                 4 / 3 * np.pi * radius**3,
                 compound_ratio,
                 total_mass,
@@ -1225,3 +1225,32 @@ def _parse_packmol_version(text):
     if match is None:
         return None
     return tuple(int(v) for v in match.groups())
+
+def _n_compounds_from_number_density(compound, number_density, volume, compound_ratio=None, *args):
+    """Return the number of each compound that fills `volume` at `number_density`.
+
+    Parameters
+    ----------
+    compound : list of mb.Compound
+    number_density : float, units compounds/nm^3
+    volume : float, units nm^3
+    compound_ratio : list of float or None
+        Required when `compound` has more than one item.
+
+    Returns
+    -------
+    n_compounds : list of int
+    """
+    if number_density <= 0:
+        raise ValueError("`number_density` must be greater than zero.")
+    total = number_density * volume
+    if len(compound) == 1:
+        return [int(total)]
+    if compound_ratio is None:
+        raise ValueError(
+            "Determining `n_compounds` from `number_density` for systems with "
+            "more than one compound type requires `compound_ratio`."
+        )
+    if len(compound) != len(compound_ratio):
+        raise ValueError("Length of `compound_ratio` must equal length of `compound`")
+    return [int(total * ratio) for ratio in compound_ratio]
