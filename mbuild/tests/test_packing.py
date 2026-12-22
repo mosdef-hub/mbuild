@@ -712,6 +712,7 @@ class TestPacking(BaseTest):
             mb.packing._validate_mass(compound=[beads], n_compounds=[5])
         assert "Some of the compounds or subcompounds in `compound`" in caplog.text
 
+
 def test_fill_box_number_density_with_box(h2o):
     filled = mb.fill_box(h2o, box=Box([2, 2, 2]), number_density=1.0)
     assert filled.n_particles == 8 * 3
