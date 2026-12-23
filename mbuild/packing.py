@@ -243,9 +243,7 @@ def fill_box(
     if number_density is not None and number_density <= 0:
         raise ValueError("`number_density` must be greater than zero.")
     if density is not None and number_density is not None:
-        raise ValueError(
-            "Specify only one of `density` and `number_density`."
-        )
+        raise ValueError("Specify only one of `density` and `number_density`.")
     density_arg = density if density is not None else number_density
     arg_count = 3 - [n_compounds, box, density_arg].count(None)
     if arg_count != 2:
@@ -618,9 +616,7 @@ def fill_sphere(
     if number_density is not None and number_density <= 0:
         raise ValueError("`number_density` must be greater than zero.")
     if density is not None and number_density is not None:
-        raise ValueError(
-            "Specify only one of `density` and `number_density`."
-        )
+        raise ValueError("Specify only one of `density` and `number_density`.")
     density_arg = density if density is not None else number_density
     arg_count = 2 - [n_compounds, density_arg].count(None)
     if arg_count != 1:
@@ -647,9 +643,7 @@ def fill_sphere(
     # Apply edge buffer
     radius = sphere[3] - edge
 
-    if n_compounds is None and (
-        density is not None or number_density is not None
-    ):
+    if n_compounds is None and (density is not None or number_density is not None):
         sphere_volume = 4 / 3 * np.pi * radius**3
         if density is not None:
             n_compounds = _n_compounds_from_density(
@@ -1304,10 +1298,5 @@ def _n_compounds_from_number_density(
             "more than one compound type requires `compound_ratio`."
         )
     if len(compound) != len(compound_ratio):
-        raise ValueError(
-            "Length of `compound_ratio` must equal length of `compound`"
-        )
-    return [
-        int(total * ratio / sum(compound_ratio))
-        for ratio in compound_ratio
-    ]
+        raise ValueError("Length of `compound_ratio` must equal length of `compound`")
+    return [int(total * ratio / sum(compound_ratio)) for ratio in compound_ratio]
