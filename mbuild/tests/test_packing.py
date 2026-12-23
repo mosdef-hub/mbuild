@@ -725,7 +725,9 @@ def test_fill_box_number_density_with_n_compounds(h2o):
 
 
 def test_fill_sphere_number_density(h2o):
-    filled = mb.fill_sphere(h2o, sphere=[0, 0, 0, 1.0], number_density=5.0)
+    filled = mb.fill_sphere(
+        h2o, sphere=[1.0, 1.0, 1.0, 1.0], number_density=5.0
+    )
     expected = int(5.0 * 4 / 3 * np.pi * (1.0 - 0.2) ** 3)
     assert filled.n_particles == expected * 3
 
@@ -734,11 +736,33 @@ def test_number_density_and_density_are_mutually_exclusive(h2o):
     with pytest.raises(ValueError):
         mb.fill_box(h2o, box=Box([2, 2, 2]), density=1000, number_density=1.0)
     with pytest.raises(ValueError):
-        mb.fill_sphere(h2o, sphere=[0, 0, 0, 1.0], density=1000, number_density=1.0)
+        mb.fill_sphere(
+            h2o,
+            sphere=[1.0, 1.0, 1.0, 1.0],
+            density=1000,
+            number_density=1.0,
+        )
 
 
 def test_number_density_must_be_positive(h2o):
     with pytest.raises(ValueError):
         mb.fill_box(h2o, n_compounds=8, number_density=0)
     with pytest.raises(ValueError):
-        mb.fill_sphere(h2o, sphere=[0, 0, 0, 1.0], number_density=-1.0)
+        mb.fill_sphere(
+            h2o, sphere=[1.0, 1.0, 1.0, 1.0], number_density=-1.0
+        )
+
+
+def test_fill_box_number_density_compound_ratio(h2o, ethane):
+    # 11.25 compounds/nm^3 in a 2 nm cube gives 90 compounds total,
+    # split 2:1 into 60 water and 30 ethane.
+    filled = mb.fill_box(
+        compound=[h2o, ethane],
+        number_density=11.25,
+        compound_ratio=[2, 1],
+        box=Box([2, 2, 2]),
+    )
+    n_ethane = len([c for c in filled.children if c.name == "Ethane"])
+    n_water = len([c for c in filled.children if c.name == "H2O"])
+    assert n_water == 60
+    assert n_ethane == 30
