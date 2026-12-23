@@ -725,9 +725,7 @@ def test_fill_box_number_density_with_n_compounds(h2o):
 
 
 def test_fill_sphere_number_density(h2o):
-    filled = mb.fill_sphere(
-        h2o, sphere=[1.0, 1.0, 1.0, 1.0], number_density=5.0
-    )
+    filled = mb.fill_sphere(h2o, sphere=[1.0, 1.0, 1.0, 1.0], number_density=5.0)
     expected = int(5.0 * 4 / 3 * np.pi * (1.0 - 0.2) ** 3)
     assert filled.n_particles == expected * 3
 
@@ -748,9 +746,7 @@ def test_number_density_must_be_positive(h2o):
     with pytest.raises(ValueError):
         mb.fill_box(h2o, n_compounds=8, number_density=0)
     with pytest.raises(ValueError):
-        mb.fill_sphere(
-            h2o, sphere=[1.0, 1.0, 1.0, 1.0], number_density=-1.0
-        )
+        mb.fill_sphere(h2o, sphere=[1.0, 1.0, 1.0, 1.0], number_density=-1.0)
 
 
 def test_fill_box_number_density_compound_ratio(h2o, ethane):
