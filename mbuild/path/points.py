@@ -147,15 +147,10 @@ def get_initial_point(state, existing_points, beads, check_path, next_step):
 
     Raises
     ------
-    ValueError
-        If ``state.initial_point`` is a site index that is out of bounds for
-        ``existing_points``.
     PathConvergenceError
         If no valid starting point can be found within the trial batch,
         regardless of which strategy is used.
     """
-    # Get len of existing points before adding coords from include compound
-    n_walk_points = len(existing_points)
     # Include a Compound's coordinates and bead names
     if state.include_compound:
         compound_xyz = state.include_compound.xyz
@@ -193,11 +188,6 @@ def get_initial_point(state, existing_points, beads, check_path, next_step):
 
     # Passing in an index to specify an initial point from already defined set of coordinates
     elif state.starting_from_site:
-        if state.initial_point >= n_walk_points:
-            raise ValueError(
-                f"You passed a starting index of {state.initial_point} "
-                f"but there are only {n_walk_points} existing points in the path."
-            )
         # generate point off of current path coordinates
         starting_xyz = existing_points[state.initial_point]
         batch_angles, batch_vectors = generate_trials(state)

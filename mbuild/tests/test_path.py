@@ -591,6 +591,80 @@ class TestRandomWalk(BaseTest):
         assert theta.min() >= np.pi / 2 - 1e-3
         assert np.isclose(theta.mean(), 3 * np.pi / 4, atol=0.08)
 
+    @pytest.mark.parametrize(
+        "constraint", [None, CuboidConstraint(10, pbc=(True, True, True))]
+    )
+    def test_link_linear_defaults_to_last_site(self, constraint):
+        """Without an initial_point, a linked walk continues from the path's last site."""
+        theta = 2.0
+        path = straight_line(spacing=0.25, N=5)
+        for seed in range(3):
+            end = len(path) - 1
+            hard_sphere_random_walk(
+                path=path,
+                termination=Termination([NumSites(5), NumAttempts(1e4)]),
+                bond_length=0.25,
+                radius=0.1,
+                rw_angles=AnglesSampler("choice", {"a": [theta]}),
+                connectivity="link-linear",
+                volume_constraint=constraint,
+                seed=seed,
+            )
+            assert path.bond_graph.has_edge(end, end + 1)
+            join = path.coordinates[[end - 1, end, end + 1]]
+            L = None if constraint is None else 10
+            assert np.isclose(self._angle(*join, L), theta, atol=1e-3)
+        assert len(path) == 20
+        lengths = [d["length"] for _, _, d in path.bond_graph.edges(data=True)]
+        assert len(lengths) == 19
+        assert np.allclose(lengths, 0.25, atol=1e-4)
+
+    def test_link_linear_empty_path(self):
+        """A linked walk with no existing sites to link to starts a new chain."""
+        path = hard_sphere_random_walk(
+            termination=5, bond_length=0.25, radius=0.1, connectivity="link-linear"
+        )
+        assert len(path) == 5
+        assert path.bond_graph.number_of_edges() == 4
+
+    @pytest.mark.parametrize("connectivity", ["linear", "link-linear"])
+    @pytest.mark.parametrize("negative, positive", [(-1, 4), (-3, 2), (-5, 0)])
+    def test_negative_initial_point_index(self, negative, positive, connectivity):
+        """Negative site indices count back from the last site of the path."""
+
+        def walk_from_index(initial_point):
+            path = straight_line(spacing=0.25, N=5)
+            hard_sphere_random_walk(
+                path=path,
+                termination=Termination([NumSites(5), NumAttempts(1e4)]),
+                bond_length=0.25,
+                radius=0.1,
+                initial_point=initial_point,
+                connectivity=connectivity,
+                seed=14,
+            )
+            return path
+
+        path = walk_from_index(negative)
+        expected = walk_from_index(positive)
+        assert np.allclose(path.coordinates, expected.coordinates)
+        assert set(path.bond_graph.edges) == set(expected.bond_graph.edges)
+        assert path.bond_graph.has_edge(positive, 5) == (connectivity == "link-linear")
+
+    @pytest.mark.parametrize("n_sites, index", [(5, 5), (5, -6), (0, 0), (0, -1)])
+    def test_initial_point_index_out_of_range(self, n_sites, index):
+        path = straight_line(spacing=0.25, N=n_sites) if n_sites else Path()
+        with pytest.raises(ValueError, match="starting index"):
+            hard_sphere_random_walk(
+                path=path,
+                termination=5,
+                bond_length=0.25,
+                radius=0.1,
+                initial_point=index,
+                connectivity="link-linear",
+            )
+        assert len(path) == n_sites
+
     @pytest.mark.parametrize("connectivity", ["linear", "link-linear"])
     def test_bond_attributes_across_periodic_face(self, connectivity):
         """Stored bond length and direction use the minimum image under PBC."""

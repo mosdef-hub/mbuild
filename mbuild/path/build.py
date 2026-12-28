@@ -1342,6 +1342,8 @@ def hard_sphere_random_walk(
     initial_point : array-like or int, optional
         Used as the coordinate for the first site in this random walk path. If an integer is
         passed, look in coordinates of passed path object, and grab the starting coordinates from there.
+        Negative integers count back from the last site in the path. If None and ``connectivity`` is
+        "link-linear", the walk starts from the last site in the path.
     seed : int, default = 42
         Random seed
     trial_batch_size : int, default = 20
@@ -1673,7 +1675,8 @@ class RandomWalkState:
         Name or namer for the sites placed by the walk.
     initial_point : array-like or int, optional
         Coordinate to start the walk from, or the index of a site in the
-        existing path to start from.
+        existing path to start from. Negative indices count back from the
+        last site. If None, a "link-linear" walk starts from the last site.
     previous_count : int, default 0
         Number of sites already in the path before this walk.
     connectivity : str, optional
@@ -1807,6 +1810,18 @@ class RandomWalkState:
         self.connectivity = connectivity
         self.previous_count = previous_count
         self.attaches_to_path = self.connectivity == "link-linear"
+        # A linked walk continues from the end of the path by default
+        if self.attaches_to_path and self.initial_point is None and previous_count > 0:
+            self.initial_point = previous_count - 1
+            self.starting_from_site = True
+        if self.starting_from_site:
+            if not -previous_count <= self.initial_point < previous_count:
+                raise ValueError(
+                    f"You passed a starting index of {self.initial_point} "
+                    f"but there are only {previous_count} existing points in the path."
+                )
+            # Store a non-negative index, since attach_index = -1 means unattached
+            self.initial_point %= previous_count
         self.attach_index = -1  # default case
         if self.attaches_to_path:
             self.attach_index = (
