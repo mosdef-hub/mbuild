@@ -473,3 +473,72 @@ class TestBias(BaseTest):
         bias.state = _State()
         bias._target_sq_distances = target_sq_distances
         assert bias._adaptive_weight(current) == pytest.approx(1.0)
+
+    def test_bias_sees_include_compound_on_every_step(self):
+        """Biases see include_compound particles throughout the walk with tip at -1."""
+        import mbuild as mb
+
+        slab = mb.Compound()
+        for y in np.linspace(-1.0, 1.0, 5):
+            for z in np.linspace(-1.0, 1.0, 5):
+                slab.add(mb.Compound(name="_T", pos=[2.0, y, z]))
+
+        seen_counts = []
+        seen_tip_names = []
+        seen_tips = []
+
+        class RecordingTargetType(TargetType):
+            def __call__(self, candidates, coordinates, names):
+                seen_counts.append(int(np.sum(names == "_T")))
+                seen_tip_names.append(names[-1])
+                seen_tips.append(coordinates[-1].copy())
+                return super().__call__(candidates, coordinates, names)
+
+        bias = RecordingTargetType(target_type="_T", weight=0.9, r_cut=3.0)
+        path = hard_sphere_random_walk(
+            termination=Termination([NumSites(10), NumAttempts(1e4)]),
+            bond_length=0.25,
+            radius=0.2,
+            bead_name="_A",
+            initial_point=(0.0, 0.0, 0.0),
+            include_compound=slab,
+            bias=bias,
+            seed=14,
+        )
+        # Step 2 (get_second_point) plus steps 3..10 (main loop)
+        assert len(seen_counts) >= 9
+        assert all(count == 25 for count in seen_counts)
+        assert all(name == "_A" for name in seen_tip_names)
+        # Tip passed at the final accepted step matches the penultimate site of the walk
+        assert np.allclose(seen_tips[-1], path.coordinates[-2])
+
+    def test_target_and_avoid_type_with_include_compound(self):
+        """TargetType moves toward and AvoidType moves away from include_compound."""
+        import mbuild as mb
+
+        slab = mb.Compound()
+        for x in np.linspace(1.0, 3.0, 5):
+            for y in np.linspace(-1.0, 1.0, 3):
+                for z in np.linspace(-1.0, 1.0, 3):
+                    slab.add(mb.Compound(name="_T", pos=[x, y, z]))
+
+        kwargs = {
+            "termination": Termination([NumSites(12), NumAttempts(1e4)]),
+            "bond_length": 0.25,
+            "radius": 0.2,
+            "bead_name": "_A",
+            "initial_point": (0.0, 0.0, 0.0),
+            "include_compound": slab,
+            "seed": 14,
+        }
+        toward = hard_sphere_random_walk(
+            bias=TargetType(target_type="_T", weight=0.95, r_cut=2.0), **kwargs
+        )
+        away = hard_sphere_random_walk(
+            bias=AvoidType(avoid_type="_T", weight=0.95, r_cut=2.0), **kwargs
+        )
+        # Both start at x=0 and the _T block spans x in [1, 3]; the biases
+        # should pull the walks in opposite directions across the main loop.
+        assert toward.coordinates[-1, 0] > 0.5
+        assert away.coordinates[-1, 0] < -0.5
+        assert toward.coordinates[-1, 0] > away.coordinates[-1, 0]

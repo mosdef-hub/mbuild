@@ -1334,8 +1334,9 @@ def hard_sphere_random_walk(
     bias : mbuild.path.bias.Bias class,
         Causes the selected points to be biased towards some criterion.
     include_compound : mbuild.compound.Compound, default None
-        If an mBuild Compound is given, the random walk with include its coordinates
-        when checking for overlapping sites.
+        If an mBuild Compound is given, the random walk will include its
+        coordinates when checking for overlapping sites and its coordinates
+        and particle names when evaluating biases.
     connectivity : str, default "linear"
         Will be used to connect the bond_graph of the walk post generation based on a specified method.
         See path._connect_edges for different options.
@@ -1523,21 +1524,28 @@ def hard_sphere_random_walk(
                 points=candidates, buffer=radius
             )
             candidates = candidates[is_inside_mask]
+        existing_points = coordinates[: state.count]
         # If there is a bias, sort candidates according to the bias
         if state.bias:
+            if state.compound_xyz is not None:
+                # Biases read coordinates[-1] as the chain tip, so prepend the compound.
+                bias_points = np.concat((state.compound_xyz, existing_points))
+                bias_names = np.concat((state.compound_names, beads[: state.count]))
+            else:
+                bias_points = existing_points
+                bias_names = beads[: state.count]
             candidates = bias(
                 candidates=candidates,
-                coordinates=coordinates[: state.count],
-                names=beads[: state.count],
+                coordinates=bias_points,
+                names=bias_names,
             )
-        # Handle postion for PBCs.
+        # Handle position for PBCs.
         if any(pbc):
             candidates = volume_constraint.wrap(candidates).astype(np.float32)
         # Check candidate sites
         accept_xyz = None
-        existing_points = coordinates[: state.count]
-        if state.include_compound:  # Include compound's particle coordinates
-            existing_points = np.concat((existing_points, include_compound.xyz))
+        if state.compound_xyz is not None:  # Include compound's particle coordinates
+            existing_points = np.concat((existing_points, state.compound_xyz))
         excluded_indices = state.excluded_indices()
         # Iterate through current state of candidates, break after first accept
         for xyz in candidates:
@@ -1826,6 +1834,14 @@ class RandomWalkState:
         )
 
         self.include_compound = include_compound
+        if include_compound is not None:
+            self.compound_xyz = include_compound.xyz
+            self.compound_names = np.array(
+                [p.name for p in include_compound.particles()]
+            )
+        else:
+            self.compound_xyz = None
+            self.compound_names = None
         self.seed = seed
         self.volume_constraint = volume_constraint
         self.termination = termination

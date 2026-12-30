@@ -57,12 +57,10 @@ def get_second_point(state, existing_points, beads, check_path, next_step):
     # Include the compound's points. Biases read coordinates[-1] as the chain
     # tip, so they get the compound first.
     bias_points, bias_beads = existing_points, beads
-    if state.include_compound:
-        compound_xyz = state.include_compound.xyz
-        compound_names = np.array([p.name for p in state.include_compound.particles()])
-        bias_points = np.concat((compound_xyz, existing_points))
-        bias_beads = np.concat((compound_names, beads))
-        existing_points = np.concat((existing_points, compound_xyz))
+    if state.compound_xyz is not None:
+        bias_points = np.concat((state.compound_xyz, existing_points))
+        bias_beads = np.concat((state.compound_names, beads))
+        existing_points = np.concat((existing_points, state.compound_xyz))
 
     xyzs = next_step(
         pos1=pos1,
@@ -152,11 +150,9 @@ def get_initial_point(state, existing_points, beads, check_path, next_step):
         regardless of which strategy is used.
     """
     # Include a Compound's coordinates and bead names
-    if state.include_compound:
-        compound_xyz = state.include_compound.xyz
-        compound_names = np.array([p.name for p in state.include_compound.particles()])
-        existing_points = np.concat((existing_points, compound_xyz))
-        beads = np.concat((beads, compound_names))
+    if state.compound_xyz is not None:
+        existing_points = np.concat((existing_points, state.compound_xyz))
+        beads = np.concat((beads, state.compound_names))
 
     excluded_indices = state.excluded_indices()
 
