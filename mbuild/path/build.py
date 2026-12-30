@@ -1506,12 +1506,8 @@ def hard_sphere_random_walk(
                         f"Failed after {num_tries + 1} to generate a starting point. System is probably too densely packed."
                     )
 
-    if state.check_termination(path, coordinates, beads):
-        return path
-
     # Main random walk loop
-    walk_finished = False
-    while not walk_finished:
+    while not state.check_termination(path, coordinates, beads):
         batch_angles, batch_vectors = generate_trials(state)
         pos1 = coordinates[state.count - 1]
         pos2 = nearest_image(pos1, coordinates[state.count - 2], box_lengths, pbc)
@@ -1570,13 +1566,6 @@ def hard_sphere_random_walk(
             path._extend_coordinates(N=chunk_size)
             coordinates = path.coordinates
             beads = path.beads
-
-        walk_finished = termination.is_met(
-            coordinates=coordinates[: state.count], names=beads[: state.count]
-        )
-    if not state.check_termination(path, coordinates, beads):
-        # remove unfinished walk
-        path.remove_nodes(range(state.init_count, len(path)))
 
     return path
 
@@ -1884,10 +1873,12 @@ class RandomWalkState:
         self.termination._clean()
 
     def check_termination(self, path, coordinates, beads):
-        """Examine and process termination if we have reached.
+        """Check whether the walk is over, and finish it if so.
 
-        This method also clears the path, state, and coordinate
-        data structures from RW objects like Termination and Bias.
+        If the walk reached its target, its sites and bonds are added to the
+        path. If a safeguard stopped it, the sites it placed are discarded.
+        Either way, the path and state are cleared from the Termination and
+        Bias objects, so the walk must not continue once this returns True.
 
         Parameters
         ----------
@@ -1897,21 +1888,21 @@ class RandomWalkState:
             The up-to-date coordinates array from the last random walk chunk
         beads : np.ndarray (N, 3), required
             The up-to-date bead name array from the last random walk chunk
+
+        Returns
+        -------
+        bool
+            True if the walk is over, whether or not it reached its target.
+            See ``Termination.success`` to tell the two apart.
         """
-        if self.termination.is_met(
+        if not self.termination.is_met(
             coordinates=coordinates[: self.count], names=beads[: self.count]
         ):
-            if self.termination.success:
-                logger.info("Random walk successful.")
-                path.coordinates = coordinates[: self.count]
-                path.beads = beads[: self.count]
-            else:
-                logger.warning("Random walk not successful.")
-                logger.warning(self.termination.summarize())
-                self.clean_termination()
-                return False
-            # RW is terminated and successful, update bond graph
-            self.clean_termination()
+            return False
+        if self.termination.success:
+            logger.info("Random walk successful.")
+            path.coordinates = coordinates[: self.count]
+            path.beads = beads[: self.count]
             path._extend_bond_graph()
             path._connect_edges(
                 self.connectivity,
@@ -1920,8 +1911,13 @@ class RandomWalkState:
                 pbc=self.pbc,
                 box_lengths=self.box_lengths,
             )
-            return True
-        return False
+        else:
+            logger.warning("Random walk not successful.")
+            logger.warning(self.termination.summarize())
+            # Remove any sites saved to the path while extending the arrays
+            path.remove_nodes(range(self.init_count, len(path)))
+        self.clean_termination()
+        return True
 
 
 def _centering_translations(

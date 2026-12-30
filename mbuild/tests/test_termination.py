@@ -138,6 +138,55 @@ class TestTermination(BaseTest):
         )
         assert len(rw_path.coordinates) == 0
 
+    @pytest.mark.parametrize("bias", [None, TargetCoordinate((5, 5, 5), weight=0.5)])
+    @pytest.mark.parametrize("n_existing", [0, 5])
+    @pytest.mark.parametrize(
+        "safeguard",
+        [
+            WallTime(0),  # met at the first site
+            NumAttempts(0),
+            NumSites(2, is_target=False),  # met at the second site
+            NumAttempts(20),  # met in the main loop, after adding coordinate chunks
+        ],
+        ids=["wall-time", "attempts", "second-site", "main-loop"],
+    )
+    def test_safeguard_stops_walk(self, safeguard, n_existing, bias):
+        """A safeguard ends the walk and restores the path, whichever step it is met on."""
+        path = Path()
+        if n_existing:
+            hard_sphere_random_walk(
+                path, termination=n_existing, bond_length=0.25, radius=0.1
+            )
+        coordinates = path.coordinates.reshape(-1, 3).copy()
+        edges = set(path.bond_graph.edges)
+        termination = Termination([NumSites(30), safeguard])
+        hard_sphere_random_walk(
+            path,
+            termination=termination,
+            bond_length=0.25,
+            radius=0.1,
+            bias=bias,
+            chunk_size=4,
+        )
+        assert not termination.success
+        assert safeguard._is_met
+        assert np.array_equal(path.coordinates.reshape(-1, 3), coordinates)
+        assert len(path.beads) == len(path.bond_graph) == n_existing
+        assert set(path.bond_graph.edges) == edges
+        # Nothing from the walk stays attached
+        assert all(i.state is None for i in termination.terminators)
+        assert bias is None or bias.state is None
+
+    @pytest.mark.parametrize("num_sites", [1, 2, 3])
+    def test_target_met_on_first_steps(self, num_sites):
+        termination = Termination([NumSites(num_sites), NumAttempts(100)])
+        path = hard_sphere_random_walk(
+            termination=termination, bond_length=0.25, radius=0.1
+        )
+        assert termination.success
+        assert len(path) == len(path.beads) == num_sites
+        assert path.bond_graph.number_of_edges() == num_sites - 1
+
     def test_rg_termination(self):
         num_sites = NumSites(20)
         rg = RadiusOfGyration(2)
