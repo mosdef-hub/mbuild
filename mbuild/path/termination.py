@@ -38,6 +38,10 @@ class Termination:
             self.terminators = list(terminators)
         # These must all be True to trigger termination
         self.is_target = [i for i in self.terminators if i.is_target]
+        if not self.is_target:
+            raise ValueError(
+                "Termination requires at least one target terminator (is_target=True)."
+            )
         # Don't need to be True, but are used as safe-guards (WallTime, NumAttempts)
         self.not_is_target = [i for i in self.terminators if not i.is_target]
         self.triggered = []
@@ -77,11 +81,13 @@ class Termination:
         bool
             True if the walk should stop.
         """
-        # Check required criteria first
-        if all(i.is_met(coordinates, names) for i in self.is_target):
+        # Evaluate every target terminator so _is_met stays current for summarize()
+        target_results = [i.is_met(coordinates, names) for i in self.is_target]
+        if target_results and all(target_results):
             self.success = True
             return True
-        return bool(any(i.is_met(coordinates, names) for i in self.not_is_target))
+        safeguard_results = [i.is_met(coordinates, names) for i in self.not_is_target]
+        return any(safeguard_results)
 
     def summarize(self):
         """Print a quick summary of termination status."""
@@ -136,8 +142,8 @@ class Terminator:
 
         This is called automatically by ``Termination.is_met`` after each
         step of ``hard_sphere_random_walk``, so there is usually no need to
-        call it directly. Subclasses must implement it and should set ``self._is_met`` when the
-        condition is reached, since ``Termination.summarize`` reports it.
+        call it directly. Subclasses must implement it and should update
+        ``self._is_met`` on every call, since ``Termination.summarize`` reports it.
 
         Parameters
         ----------
@@ -197,11 +203,10 @@ class NumSites(Terminator):
     def is_met(self, coordinates, names):
         if self.state is None:
             is_met = len(coordinates) == self.num_sites
-            self._is_met = is_met
-            return is_met
-        is_met = self.state.count - self.state.init_count >= self.num_sites
-        self._is_met = is_met
-        return is_met
+        else:
+            is_met = self.state.count - self.state.init_count >= self.num_sites
+        self._is_met = bool(is_met)
+        return self._is_met
 
 
 class NumAttempts(Terminator):
@@ -227,11 +232,10 @@ class NumAttempts(Terminator):
 
     def is_met(self, coordinates, names):
         if self.state is None:
+            self._is_met = False
             return False
-        if self.state.attempts >= self.max_attempts:
-            self._is_met = True
-            return True
-        return False
+        self._is_met = bool(self.state.attempts >= self.max_attempts)
+        return self._is_met
 
 
 class WallTime(Terminator):
@@ -257,13 +261,12 @@ class WallTime(Terminator):
 
     def is_met(self, coordinates, names):
         if self.state is None or self.state.start_time is None:
+            self._is_met = False
             return False
         current_time = time.time()
         total_time = current_time - self.state.start_time
-        if total_time >= self.max_time:
-            self._is_met = True
-            return True
-        return False
+        self._is_met = bool(total_time >= self.max_time)
+        return self._is_met
 
 
 class WithinCoordinate(Terminator):
@@ -305,10 +308,8 @@ class WithinCoordinate(Terminator):
                 self.state.box_lengths,
             )
             current_distance = np.sqrt(sq_distance[0])
-        if current_distance <= self.distance + self.tolerance:
-            self._is_met = True
-            return True
-        return False
+        self._is_met = bool(current_distance <= self.distance + self.tolerance)
+        return self._is_met
 
 
 class RadiusOfGyration(Terminator):
@@ -345,14 +346,13 @@ class RadiusOfGyration(Terminator):
     def is_met(self, coordinates, names):
         walk = self._walk_coordinates(coordinates)
         if len(walk) < 2:
+            self._is_met = False
             return False
         center = walk.mean(axis=0)
         diffs = walk - center
         rg2 = np.mean(np.sum(diffs * diffs, axis=1))
-        if rg2 >= self.rg - self.tolerance:
-            self._is_met = True
-            return True
-        return False
+        self._is_met = bool(rg2 >= self.rg - self.tolerance)
+        return self._is_met
 
 
 class ContourLength(Terminator):
@@ -382,14 +382,15 @@ class ContourLength(Terminator):
 
     def is_met(self, coordinates, names):
         if self.state is None:
+            self._is_met = False
             return False
         n_bonds = self.state.count - self.state.init_count - 1
         if self.state.attaches_to_path and self.state.attach_index >= 0:
             n_bonds += 1  # bond from the attach site to the walk's first site
-        if n_bonds * self.state.bond_length >= self.length - self.tolerance:
-            self._is_met = True
-            return True
-        return False
+        self._is_met = bool(
+            n_bonds * self.state.bond_length >= self.length - self.tolerance
+        )
+        return self._is_met
 
 
 class EndToEndDistance(Terminator):
@@ -426,8 +427,9 @@ class EndToEndDistance(Terminator):
     def is_met(self, coordinates, names):
         walk = self._walk_coordinates(coordinates)
         if len(walk) < 2:
+            self._is_met = False
             return False
-        if np.linalg.norm(walk[-1] - walk[0]) >= self.distance - self.tolerance:
-            self._is_met = True
-            return True
-        return False
+        self._is_met = bool(
+            np.linalg.norm(walk[-1] - walk[0]) >= self.distance - self.tolerance
+        )
+        return self._is_met

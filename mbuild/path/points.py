@@ -57,12 +57,10 @@ def get_second_point(state, existing_points, beads, check_path, next_step):
     # Include the compound's points. Biases read coordinates[-1] as the chain
     # tip, so they get the compound first.
     bias_points, bias_beads = existing_points, beads
-    if state.include_compound:
-        compound_xyz = state.include_compound.xyz
-        compound_names = np.array([p.name for p in state.include_compound.particles()])
-        bias_points = np.concat((compound_xyz, existing_points))
-        bias_beads = np.concat((compound_names, beads))
-        existing_points = np.concat((existing_points, compound_xyz))
+    if state.compound_xyz is not None:
+        bias_points = np.concat((state.compound_xyz, existing_points))
+        bias_beads = np.concat((state.compound_names, beads))
+        existing_points = np.concat((existing_points, state.compound_xyz))
 
     xyzs = next_step(
         pos1=pos1,
@@ -76,6 +74,8 @@ def get_second_point(state, existing_points, beads, check_path, next_step):
             points=xyzs, buffer=state.radius
         )
         xyzs = xyzs[is_inside_mask]
+        if len(xyzs) == 0:
+            return None
 
     if state.bias:
         xyzs = state.bias(candidates=xyzs, coordinates=bias_points, names=bias_beads)
@@ -147,21 +147,14 @@ def get_initial_point(state, existing_points, beads, check_path, next_step):
 
     Raises
     ------
-    ValueError
-        If ``state.initial_point`` is a site index that is out of bounds for
-        ``existing_points``.
     PathConvergenceError
         If no valid starting point can be found within the trial batch,
         regardless of which strategy is used.
     """
-    # Get len of existing points before adding coords from include compound
-    n_walk_points = len(existing_points)
     # Include a Compound's coordinates and bead names
-    if state.include_compound:
-        compound_xyz = state.include_compound.xyz
-        compound_names = np.array([p.name for p in state.include_compound.particles()])
-        existing_points = np.concat((existing_points, compound_xyz))
-        beads = np.concat((beads, compound_names))
+    if state.compound_xyz is not None:
+        existing_points = np.concat((existing_points, state.compound_xyz))
+        beads = np.concat((beads, state.compound_names))
 
     excluded_indices = state.excluded_indices()
 
@@ -193,11 +186,6 @@ def get_initial_point(state, existing_points, beads, check_path, next_step):
 
     # Passing in an index to specify an initial point from already defined set of coordinates
     elif state.starting_from_site:
-        if state.initial_point >= n_walk_points:
-            raise ValueError(
-                f"You passed a starting index of {state.initial_point} "
-                f"but there are only {n_walk_points} existing points in the path."
-            )
         # generate point off of current path coordinates
         starting_xyz = existing_points[state.initial_point]
         batch_angles, batch_vectors = generate_trials(state)
@@ -224,6 +212,12 @@ def get_initial_point(state, existing_points, beads, check_path, next_step):
                 points=xyzs, buffer=state.radius
             )
             xyzs = xyzs[is_inside_mask]
+            if len(xyzs) == 0:
+                raise PathConvergenceError(
+                    f"Unable to find a starting point at {starting_xyz} "
+                    "inside the volume constraint. "
+                    "Check your `initial_point` argument."
+                )
 
         if state.bias:
             bias_coords = np.concat((existing_points, starting_xyz[None, :]))

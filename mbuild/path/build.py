@@ -1334,14 +1334,17 @@ def hard_sphere_random_walk(
     bias : mbuild.path.bias.Bias class,
         Causes the selected points to be biased towards some criterion.
     include_compound : mbuild.compound.Compound, default None
-        If an mBuild Compound is given, the random walk with include its coordinates
-        when checking for overlapping sites.
+        If an mBuild Compound is given, the random walk will include its
+        coordinates when checking for overlapping sites and its coordinates
+        and particle names when evaluating biases.
     connectivity : str, default "linear"
         Will be used to connect the bond_graph of the walk post generation based on a specified method.
         See path._connect_edges for different options.
     initial_point : array-like or int, optional
         Used as the coordinate for the first site in this random walk path. If an integer is
         passed, look in coordinates of passed path object, and grab the starting coordinates from there.
+        Negative integers count back from the last site in the path. If None and ``connectivity`` is
+        "link-linear", the walk starts from the last site in the path.
     seed : int, default = 42
         Random seed
     trial_batch_size : int, default = 20
@@ -1504,12 +1507,8 @@ def hard_sphere_random_walk(
                         f"Failed after {num_tries + 1} to generate a starting point. System is probably too densely packed."
                     )
 
-    if state.check_termination(path, coordinates, beads):
-        return path
-
     # Main random walk loop
-    walk_finished = False
-    while not walk_finished:
+    while not state.check_termination(path, coordinates, beads):
         batch_angles, batch_vectors = generate_trials(state)
         pos1 = coordinates[state.count - 1]
         pos2 = nearest_image(pos1, coordinates[state.count - 2], box_lengths, pbc)
@@ -1525,21 +1524,31 @@ def hard_sphere_random_walk(
                 points=candidates, buffer=radius
             )
             candidates = candidates[is_inside_mask]
+            if len(candidates) == 0:
+                state.attempts += 1
+                continue
+        existing_points = coordinates[: state.count]
         # If there is a bias, sort candidates according to the bias
         if state.bias:
+            if state.compound_xyz is not None:
+                # Biases read coordinates[-1] as the chain tip, so prepend the compound.
+                bias_points = np.concat((state.compound_xyz, existing_points))
+                bias_names = np.concat((state.compound_names, beads[: state.count]))
+            else:
+                bias_points = existing_points
+                bias_names = beads[: state.count]
             candidates = bias(
                 candidates=candidates,
-                coordinates=coordinates[: state.count],
-                names=beads[: state.count],
+                coordinates=bias_points,
+                names=bias_names,
             )
-        # Handle postion for PBCs.
+        # Handle position for PBCs.
         if any(pbc):
             candidates = volume_constraint.wrap(candidates).astype(np.float32)
         # Check candidate sites
         accept_xyz = None
-        existing_points = coordinates[: state.count]
-        if state.include_compound:  # Include compound's particle coordinates
-            existing_points = np.concat((existing_points, include_compound.xyz))
+        if state.compound_xyz is not None:  # Include compound's particle coordinates
+            existing_points = np.concat((existing_points, state.compound_xyz))
         excluded_indices = state.excluded_indices()
         # Iterate through current state of candidates, break after first accept
         for xyz in candidates:
@@ -1568,13 +1577,6 @@ def hard_sphere_random_walk(
             path._extend_coordinates(N=chunk_size)
             coordinates = path.coordinates
             beads = path.beads
-
-        walk_finished = termination.is_met(
-            coordinates=coordinates[: state.count], names=beads[: state.count]
-        )
-    if not state.check_termination(path, coordinates, beads):
-        # remove unfinished walk
-        path.remove_nodes(range(state.init_count, len(path)))
 
     return path
 
@@ -1673,7 +1675,8 @@ class RandomWalkState:
         Name or namer for the sites placed by the walk.
     initial_point : array-like or int, optional
         Coordinate to start the walk from, or the index of a site in the
-        existing path to start from.
+        existing path to start from. Negative indices count back from the
+        last site. If None, a "link-linear" walk starts from the last site.
     previous_count : int, default 0
         Number of sites already in the path before this walk.
     connectivity : str, optional
@@ -1807,6 +1810,18 @@ class RandomWalkState:
         self.connectivity = connectivity
         self.previous_count = previous_count
         self.attaches_to_path = self.connectivity == "link-linear"
+        # A linked walk continues from the end of the path by default
+        if self.attaches_to_path and self.initial_point is None and previous_count > 0:
+            self.initial_point = previous_count - 1
+            self.starting_from_site = True
+        if self.starting_from_site:
+            if not -previous_count <= self.initial_point < previous_count:
+                raise ValueError(
+                    f"You passed a starting index of {self.initial_point} "
+                    f"but there are only {previous_count} existing points in the path."
+                )
+            # Store a non-negative index, since attach_index = -1 means unattached
+            self.initial_point %= previous_count
         self.attach_index = -1  # default case
         if self.attaches_to_path:
             self.attach_index = (
@@ -1822,6 +1837,14 @@ class RandomWalkState:
         )
 
         self.include_compound = include_compound
+        if include_compound is not None:
+            self.compound_xyz = include_compound.xyz
+            self.compound_names = np.array(
+                [p.name for p in include_compound.particles()]
+            )
+        else:
+            self.compound_xyz = None
+            self.compound_names = None
         self.seed = seed
         self.volume_constraint = volume_constraint
         self.termination = termination
@@ -1869,10 +1892,12 @@ class RandomWalkState:
         self.termination._clean()
 
     def check_termination(self, path, coordinates, beads):
-        """Examine and process termination if we have reached.
+        """Check whether the walk is over, and finish it if so.
 
-        This method also clears the path, state, and coordinate
-        data structures from RW objects like Termination and Bias.
+        If the walk reached its target, its sites and bonds are added to the
+        path. If a safeguard stopped it, the sites it placed are discarded.
+        Either way, the path and state are cleared from the Termination and
+        Bias objects, so the walk must not continue once this returns True.
 
         Parameters
         ----------
@@ -1882,21 +1907,21 @@ class RandomWalkState:
             The up-to-date coordinates array from the last random walk chunk
         beads : np.ndarray (N, 3), required
             The up-to-date bead name array from the last random walk chunk
+
+        Returns
+        -------
+        bool
+            True if the walk is over, whether or not it reached its target.
+            See ``Termination.success`` to tell the two apart.
         """
-        if self.termination.is_met(
+        if not self.termination.is_met(
             coordinates=coordinates[: self.count], names=beads[: self.count]
         ):
-            if self.termination.success:
-                logger.info("Random walk successful.")
-                path.coordinates = coordinates[: self.count]
-                path.beads = beads[: self.count]
-            else:
-                logger.warning("Random walk not successful.")
-                logger.warning(self.termination.summarize())
-                self.clean_termination()
-                return False
-            # RW is terminated and successful, update bond graph
-            self.clean_termination()
+            return False
+        if self.termination.success:
+            logger.info("Random walk successful.")
+            path.coordinates = coordinates[: self.count]
+            path.beads = beads[: self.count]
             path._extend_bond_graph()
             path._connect_edges(
                 self.connectivity,
@@ -1905,8 +1930,13 @@ class RandomWalkState:
                 pbc=self.pbc,
                 box_lengths=self.box_lengths,
             )
-            return True
-        return False
+        else:
+            logger.warning("Random walk not successful.")
+            logger.warning(self.termination.summarize())
+            # Remove any sites saved to the path while extending the arrays
+            path.remove_nodes(range(self.init_count, len(path)))
+        self.clean_termination()
+        return True
 
 
 def _centering_translations(

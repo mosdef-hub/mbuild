@@ -37,6 +37,8 @@ class Bias:
         Scores use `self.weight` unless `weight` overrides it for this step.
         A flat signal is ordered by noise alone.
         """
+        if signal.size == 0:
+            return np.empty(0, dtype=signal.dtype)
         if weight is None:
             beta, noise_scale = self.beta, self.noise_scale
         else:
@@ -453,14 +455,19 @@ class AvoidDirection(Bias):
     Parameters
     ----------
     direction : array-like (3,), required
-        The direction to avoid. Only its orientation matters.
+        The direction to avoid. It is normalized, so only its orientation
+        matters.
     weight : float, required
         Bias weight in (0, 1]. 1 ranks candidates by alignment alone. Values
         approaching 0 rank them close to randomly.
     """
 
     def __init__(self, direction, weight):
-        self.direction = direction
+        direction = np.asarray(direction, dtype=np.float32)
+        norm = np.linalg.norm(direction)
+        if norm < 1e-8:
+            raise ValueError("Direction vector must be non-zero.")
+        self.direction = direction / norm
         super().__init__(weight=weight)
 
     def __call__(self, candidates, coordinates, names):

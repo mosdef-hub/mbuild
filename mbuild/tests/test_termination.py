@@ -138,6 +138,55 @@ class TestTermination(BaseTest):
         )
         assert len(rw_path.coordinates) == 0
 
+    @pytest.mark.parametrize("bias", [None, TargetCoordinate((5, 5, 5), weight=0.5)])
+    @pytest.mark.parametrize("n_existing", [0, 5])
+    @pytest.mark.parametrize(
+        "safeguard",
+        [
+            WallTime(0),  # met at the first site
+            NumAttempts(0),
+            NumSites(2, is_target=False),  # met at the second site
+            NumAttempts(20),  # met in the main loop, after adding coordinate chunks
+        ],
+        ids=["wall-time", "attempts", "second-site", "main-loop"],
+    )
+    def test_safeguard_stops_walk(self, safeguard, n_existing, bias):
+        """A safeguard ends the walk and restores the path, whichever step it is met on."""
+        path = Path()
+        if n_existing:
+            hard_sphere_random_walk(
+                path, termination=n_existing, bond_length=0.25, radius=0.1
+            )
+        coordinates = path.coordinates.reshape(-1, 3).copy()
+        edges = set(path.bond_graph.edges)
+        termination = Termination([NumSites(30), safeguard])
+        hard_sphere_random_walk(
+            path,
+            termination=termination,
+            bond_length=0.25,
+            radius=0.1,
+            bias=bias,
+            chunk_size=4,
+        )
+        assert not termination.success
+        assert safeguard._is_met
+        assert np.array_equal(path.coordinates.reshape(-1, 3), coordinates)
+        assert len(path.beads) == len(path.bond_graph) == n_existing
+        assert set(path.bond_graph.edges) == edges
+        # Nothing from the walk stays attached
+        assert all(i.state is None for i in termination.terminators)
+        assert bias is None or bias.state is None
+
+    @pytest.mark.parametrize("num_sites", [1, 2, 3])
+    def test_target_met_on_first_steps(self, num_sites):
+        termination = Termination([NumSites(num_sites), NumAttempts(100)])
+        path = hard_sphere_random_walk(
+            termination=termination, bond_length=0.25, radius=0.1
+        )
+        assert termination.success
+        assert len(path) == len(path.beads) == num_sites
+        assert path.bond_graph.number_of_edges() == num_sites - 1
+
     def test_rg_termination(self):
         num_sites = NumSites(20)
         rg = RadiusOfGyration(2)
@@ -236,3 +285,58 @@ class TestTermination(BaseTest):
                 assert not conditions.terminators[0]._is_met
                 assert conditions.terminators[1]._is_met  # reached number of attempts
                 assert not conditions.success, current_length
+
+    @pytest.mark.parametrize(
+        "terminators",
+        [
+            [],
+            NumAttempts(100),
+            [NumAttempts(100), WallTime(5)],
+        ],
+        ids=["empty", "single-safeguard", "multiple-safeguards"],
+    )
+    def test_termination_requires_target(self, terminators):
+        with pytest.raises(ValueError, match="target terminator"):
+            Termination(terminators)
+
+    def test_non_monotonic_terminators_reset_is_met(self):
+        """Non-monotonic terminators clear _is_met when a later step leaves the target."""
+        within = WithinCoordinate(target_coordinate=(0.0, 0.0, 0.0), distance=0.5)
+        assert within.is_met(np.array([[0.0, 0.0, 0.0]]), None)
+        assert within._is_met
+        assert not within.is_met(np.array([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]]), None)
+        assert not within._is_met
+
+        re = EndToEndDistance(distance=1.5)
+        extended = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]])
+        bent_back = np.vstack([extended, [[0.5, 0.0, 0.0]]])
+        assert re.is_met(extended, None)
+        assert re._is_met
+        assert not re.is_met(bent_back, None)
+        assert not re._is_met
+
+        rg = RadiusOfGyration(radius_of_gyration=0.8)
+        wide = np.array([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+        collapsed = np.vstack([wide, np.zeros((6, 3))])
+        assert rg.is_met(wide, None)
+        assert rg._is_met
+        assert not rg.is_met(collapsed, None)
+        assert not rg._is_met
+
+    def test_termination_updates_all_targets_for_summarize(self):
+        """Later target terminators are still evaluated when an earlier target is unmet."""
+        sites = NumSites(10)
+        within = WithinCoordinate(target_coordinate=(0.0, 0.0, 0.0), distance=0.5)
+        termination = Termination([sites, within])
+
+        near = np.array([[1.0, 0.0, 0.0], [0.1, 0.0, 0.0]])
+        assert not termination.is_met(near, None)
+        assert not sites._is_met
+        assert within._is_met
+        assert "[✓] WithinCoordinate (required)" in termination.summarize()
+
+        far = np.vstack([near, [[3.0, 0.0, 0.0]]])
+        assert not termination.is_met(far, None)
+        assert not sites._is_met
+        assert not within._is_met
+        assert "[✗] WithinCoordinate (required)" in termination.summarize()
