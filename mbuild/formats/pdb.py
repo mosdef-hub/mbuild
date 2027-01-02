@@ -200,7 +200,15 @@ def pdb_residues(compound, residues=None, include_ports=False):
     return written
 
 
-def read_pdb(filename, compound=None, coords_only=False, infer_hierarchy=True):
+def read_pdb(
+    filename,
+    compound=None,
+    coords_only=False,
+    infer_hierarchy=True,
+    perceive_residues=True,
+    ccd_library=None,
+    strict=False,
+):
     """Read a PDB file into a Compound.
 
     Parameters
@@ -214,6 +222,17 @@ def read_pdb(filename, compound=None, coords_only=False, infer_hierarchy=True):
     infer_hierarchy : bool, optional, default=True
         If True, each residue becomes a Compound. If False, atoms are added
         directly to their chain.
+    perceive_residues : bool, optional, default=True
+        If True, match residues against wwPDB CCD templates to populate
+        intra-residue bond orders, atom formal charges, peptide bonds, and
+        disulfides. Residues that do not match a template are left unchanged
+        unless ``strict`` is True.
+    ccd_library : mbuild.formats.ccd.CCDLibrary, optional, default=None
+        Template library used when ``perceive_residues`` is True. Uses the
+        shared bundled library when None.
+    strict : bool, optional, default=False
+        If True (with ``perceive_residues=True``), raise ``MBuildError`` if
+        any residue cannot be matched unambiguously to a CCD template.
 
     Returns
     -------
@@ -233,13 +252,23 @@ def read_pdb(filename, compound=None, coords_only=False, infer_hierarchy=True):
     the PDB format gives structures not determined by crystallography (NMR,
     cryo-EM): no molecule fits in it, so the Compound gets no box.
     Bonds are read from CONECT records; a bond listed two or three times is a
-    double or triple bond. Bonds that are not listed, such as those within
-    standard residues, are not added. Only the atoms of the first model are
-    read, and only the first alternate location of each residue is kept.
+    double or triple bond. When ``perceive_residues`` is True, standard
+    protonated residues matched against CCD templates also receive template
+    bond orders, formal charges, peptide bonds, and disulfides. Only the atoms
+    of the first model are read, and only the first alternate location of each
+    residue is kept.
     """
     with open(filename) as f:
         chains, bond_orders, box = _read_records(f)
     chains = _keep_first_alt_locs(chains)
+    if perceive_residues and not coords_only:
+        from mbuild.formats.residue_matching import (
+            perceive_residues as _perceive_residues,
+        )
+
+        chains, bond_orders = _perceive_residues(
+            chains, bond_orders, library=ccd_library, strict=strict
+        )
     return _build_compound(
         filename, chains, bond_orders, box, compound, coords_only, infer_hierarchy
     )

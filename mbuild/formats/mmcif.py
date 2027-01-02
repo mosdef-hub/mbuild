@@ -48,7 +48,15 @@ _ORDER_NAMES = {1.0: "sing", 2.0: "doub", 3.0: "trip", 4.0: "quad"}
 _NOT_APPLICABLE = object()
 
 
-def read_mmcif(filename, compound=None, coords_only=False, infer_hierarchy=True):
+def read_mmcif(
+    filename,
+    compound=None,
+    coords_only=False,
+    infer_hierarchy=True,
+    perceive_residues=True,
+    ccd_library=None,
+    strict=False,
+):
     """Read a PDBx/mmCIF file into a Compound.
 
     Parameters
@@ -62,6 +70,17 @@ def read_mmcif(filename, compound=None, coords_only=False, infer_hierarchy=True)
     infer_hierarchy : bool, optional, default=True
         If True, each residue becomes a Compound. If False, atoms are added
         directly to their chain.
+    perceive_residues : bool, optional, default=True
+        If True, match residues against wwPDB CCD templates to populate
+        intra-residue bond orders, atom formal charges, peptide bonds, and
+        disulfides. Residues that do not match a template are left unchanged
+        unless ``strict`` is True.
+    ccd_library : mbuild.formats.ccd.CCDLibrary, optional, default=None
+        Template library used when ``perceive_residues`` is True. Uses the
+        shared bundled library when None.
+    strict : bool, optional, default=False
+        If True (with ``perceive_residues=True``), raise ``MBuildError`` if
+        any residue cannot be matched unambiguously to a CCD template.
 
     Returns
     -------
@@ -93,8 +112,9 @@ def read_mmcif(filename, compound=None, coords_only=False, infer_hierarchy=True)
     ``_chem_comp_bond`` (the bonds of each residue, applied to every residue
     with that name, matched by the ``label_*`` names it uses), with orders
     from ``pdbx_value_order`` and ``value_order``. A bond with no order given
-    is read as a single bond. Bonds that are not listed, such as the peptide
-    bonds between standard residues in files from the PDB, are not added.
+    is read as a single bond. When ``perceive_residues`` is True, standard
+    protonated residues matched against CCD templates also receive template
+    bond orders, formal charges, peptide bonds, and disulfides.
     """
     CifFile = import_("CifFile")
     block = CifFile.ReadCif(str(filename)).first_block()
@@ -120,6 +140,18 @@ def read_mmcif(filename, compound=None, coords_only=False, infer_hierarchy=True)
 
     bond_orders = _chem_comp_bond_orders(block, chains, rows)
     bond_orders.update(_struct_conn_orders(block, rows))
+    if perceive_residues and not coords_only:
+        from mbuild.formats.residue_matching import (
+            perceive_residues as _perceive_residues,
+        )
+
+        chains, bond_orders = _perceive_residues(
+            chains,
+            bond_orders,
+            library=ccd_library,
+            strict=strict,
+            allow_advisory_ter=False,
+        )
     return _build_compound(
         filename,
         chains,
