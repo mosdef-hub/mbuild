@@ -3233,3 +3233,50 @@ class TestCompound(BaseTest):
         orig_pos0 = ethane[0].pos.copy()
         cloned[0].pos[0] += 5.0
         assert np.allclose(ethane[0].pos, orig_pos0)
+
+    def test_to_arrays_all_atom(self, ethane):
+        ethane.box = mb.Box([2.0, 3.0, 4.0])
+        arrays = ethane.to_arrays()
+        assert arrays["positions"].shape == (ethane.n_particles, 3)
+        assert arrays["positions"].dtype == np.float64
+        assert np.allclose(arrays["positions"], ethane.xyz)
+        assert arrays["bonds"].shape == (ethane.n_bonds, 2)
+        assert arrays["bonds"].dtype == np.int32
+        assert arrays["elements"].dtype == np.uint8
+        assert set(arrays["elements"].tolist()) == {1, 6}
+        assert np.all(np.isfinite(arrays["masses"]))
+        assert arrays["box"] is ethane.box
+
+    def test_to_arrays_branched_cg(self):
+        # Generation-1 star / dendrimer-like CG graph: central _C bonded to 3 _A arms.
+        comp = mb.Compound(name="cg_star")
+        center = mb.Compound(name="_C", pos=[0.0, 0.0, 0.0], element=None)
+        comp.add(center)
+        for arm_idx in range(3):
+            prev = center
+            for step in range(1, 3):
+                bead = mb.Compound(
+                    name="_A",
+                    pos=[float(arm_idx), float(step), 0.0],
+                    element=None,
+                    charge=0.25 if step == 2 else 0.0,
+                )
+                comp.add(bead)
+                comp.add_bond((prev, bead))
+                prev = bead
+
+        arrays = comp.to_arrays()
+        assert arrays["positions"].shape == (7, 3)
+        assert arrays["names"] == ["_C", "_A"]
+        assert arrays["name_ids"].tolist() == [0, 1, 1, 1, 1, 1, 1]
+        assert np.all(arrays["elements"] == 0)
+        assert np.all(np.isnan(arrays["masses"]))
+        assert np.isclose(arrays["charges"].sum(), 0.75)
+        assert arrays["bonds"].shape == (6, 2)
+
+    def test_to_arrays_empty(self):
+        comp = mb.Compound()
+        arrays = comp.to_arrays()
+        assert arrays["positions"].shape == (1, 3)
+        assert arrays["bonds"].shape == (0, 2)
+        assert arrays["bond_orders"].shape == (0,)
