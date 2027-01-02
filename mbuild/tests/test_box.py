@@ -2,6 +2,7 @@ import logging
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 import mbuild as mb
 from mbuild.exceptions import MBuildError
@@ -18,6 +19,44 @@ class TestBox(BaseTest):
     )
     def test_from_vectors(self, vectors):
         mb.Box.from_vectors(vectors)
+
+    @pytest.mark.parametrize(
+        "vectors, angles",
+        [
+            # hexagonal cell, as written in many POSCAR files
+            (
+                [[0.5, -np.sqrt(3) / 2, 0], [0.5, np.sqrt(3) / 2, 0], [0, 0, 2]],
+                [90, 90, 120],
+            ),
+            # primitive fcc and bcc cells
+            ([[0, 0.5, 0.5], [0.5, 0, 0.5], [0.5, 0.5, 0]], [60, 60, 60]),
+            (
+                [[-0.5, 0.5, 0.5], [0.5, -0.5, 0.5], [0.5, 0.5, -0.5]],
+                [109.471221, 109.471221, 109.471221],
+            ),
+        ],
+    )
+    def test_from_vectors_angles(self, vectors, angles):
+        box = mb.Box.from_vectors(vectors)
+        assert np.allclose(box.lengths, np.linalg.norm(vectors, axis=1))
+        assert np.allclose(box.angles, angles)
+
+    def test_from_vectors_rotated(self):
+        expected = mb.Box(lengths=[2, 3, 4], angles=[80, 100, 70])
+        rotations = Rotation.random(50, random_state=1).as_matrix()
+        for rotation in rotations:
+            box = mb.Box.from_vectors(expected.vectors @ rotation.T)
+            assert np.allclose(box.vectors, expected.vectors, atol=1e-5)
+            assert np.allclose(box.angles, expected.angles, atol=1e-4)
+
+    def test_from_vectors_left_handed_rotated(self):
+        vectors = np.array([[2, 0, 0], [1, 3, 0], [1, 1, -4]])
+        expected = mb.Box.from_vectors(vectors)
+        assert np.allclose(expected.vectors, [[2, 0, 0], [1, 3, 0], [-1, -1, 4]])
+        rotations = Rotation.random(50, random_state=1).as_matrix()
+        for rotation in rotations:
+            box = mb.Box.from_vectors(vectors @ rotation.T)
+            assert np.allclose(box.vectors, expected.vectors, atol=1e-5)
 
     @pytest.mark.parametrize(
         "lengths, angles",
