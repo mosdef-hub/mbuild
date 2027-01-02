@@ -285,3 +285,58 @@ class TestTermination(BaseTest):
                 assert not conditions.terminators[0]._is_met
                 assert conditions.terminators[1]._is_met  # reached number of attempts
                 assert not conditions.success, current_length
+
+    @pytest.mark.parametrize(
+        "terminators",
+        [
+            [],
+            NumAttempts(100),
+            [NumAttempts(100), WallTime(5)],
+        ],
+        ids=["empty", "single-safeguard", "multiple-safeguards"],
+    )
+    def test_termination_requires_target(self, terminators):
+        with pytest.raises(ValueError, match="target terminator"):
+            Termination(terminators)
+
+    def test_non_monotonic_terminators_reset_is_met(self):
+        """Non-monotonic terminators clear _is_met when a later step leaves the target."""
+        within = WithinCoordinate(target_coordinate=(0.0, 0.0, 0.0), distance=0.5)
+        assert within.is_met(np.array([[0.0, 0.0, 0.0]]), None)
+        assert within._is_met
+        assert not within.is_met(np.array([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]]), None)
+        assert not within._is_met
+
+        re = EndToEndDistance(distance=1.5)
+        extended = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]])
+        bent_back = np.vstack([extended, [[0.5, 0.0, 0.0]]])
+        assert re.is_met(extended, None)
+        assert re._is_met
+        assert not re.is_met(bent_back, None)
+        assert not re._is_met
+
+        rg = RadiusOfGyration(radius_of_gyration=0.8)
+        wide = np.array([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+        collapsed = np.vstack([wide, np.zeros((6, 3))])
+        assert rg.is_met(wide, None)
+        assert rg._is_met
+        assert not rg.is_met(collapsed, None)
+        assert not rg._is_met
+
+    def test_termination_updates_all_targets_for_summarize(self):
+        """Later target terminators are still evaluated when an earlier target is unmet."""
+        sites = NumSites(10)
+        within = WithinCoordinate(target_coordinate=(0.0, 0.0, 0.0), distance=0.5)
+        termination = Termination([sites, within])
+
+        near = np.array([[1.0, 0.0, 0.0], [0.1, 0.0, 0.0]])
+        assert not termination.is_met(near, None)
+        assert not sites._is_met
+        assert within._is_met
+        assert "[✓] WithinCoordinate (required)" in termination.summarize()
+
+        far = np.vstack([near, [[3.0, 0.0, 0.0]]])
+        assert not termination.is_met(far, None)
+        assert not sites._is_met
+        assert not within._is_met
+        assert "[✗] WithinCoordinate (required)" in termination.summarize()
