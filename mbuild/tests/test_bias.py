@@ -542,3 +542,85 @@ class TestBias(BaseTest):
         assert toward.coordinates[-1, 0] > 0.5
         assert away.coordinates[-1, 0] < -0.5
         assert toward.coordinates[-1, 0] > away.coordinates[-1, 0]
+
+    @pytest.mark.parametrize("bias_cls", [TargetDirection, AvoidDirection])
+    def test_direction_bias_validation_and_normalization(self, bias_cls):
+        """Both direction biases reject zero vectors and normalize to float32."""
+        with pytest.raises(ValueError, match="non-zero"):
+            bias_cls((0, 0, 0), weight=0.5)
+        with pytest.raises(ValueError, match="non-zero"):
+            bias_cls((1e-9, 0, 0), weight=0.5)
+
+        bias = bias_cls((3, 4, 0), weight=0.5)
+        assert bias.direction.dtype == np.float32
+        assert np.allclose(bias.direction, [0.6, 0.8, 0.0])
+
+    def test_empty_candidates_in_bias_and_walk_no_warning(self):
+        """Empty candidate batches emit no warnings and skip bias in the walk."""
+        import warnings
+
+        from mbuild.exceptions import PathConvergenceError
+
+        class _State:
+            pbc = np.array([False, False, False])
+            box_lengths = np.array([np.inf, np.inf, np.inf], dtype=np.float32)
+            rng = np.random.default_rng(0)
+
+        empty_candidates = np.empty((0, 3), dtype=np.float32)
+        coords = np.array([[0.0, 0.0, 0.0]], dtype=np.float32)
+        names = np.array(["_A"])
+        for bias in [
+            TargetCoordinate((1, 0, 0), weight=0.5),
+            AvoidCoordinate((1, 0, 0), weight=0.5),
+            TargetType("_A", weight=0.5, r_cut=1.0),
+            AvoidType("_A", weight=0.5, r_cut=1.0),
+            TargetDirection((1, 0, 0), weight=0.5),
+            AvoidDirection((1, 0, 0), weight=0.5),
+        ]:
+            bias._attach_path(None, _State())
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", RuntimeWarning)
+                out = bias(empty_candidates, coords, names)
+            assert out.shape == (0, 3)
+
+        seen_empty = []
+
+        class GuardBias(TargetCoordinate):
+            def __call__(self, candidates, coordinates, names):
+                if len(candidates) == 0:
+                    seen_empty.append(True)
+                return super().__call__(candidates, coordinates, names)
+
+        # Straight-line walk into a wall produces empty batches in the main loop
+        box = CuboidConstraint(Lx=1.0, Ly=1.0, Lz=1.0, center=(0, 0, 0))
+        termination = Termination([NumSites(20), NumAttempts(10)])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            hard_sphere_random_walk(
+                termination=termination,
+                bond_length=0.25,
+                radius=0.1,
+                volume_constraint=box,
+                bias=GuardBias((5, 0, 0), weight=0.9),
+                rw_angles=(np.pi, np.pi),
+                initial_point=(0.0, 0.0, 0.0),
+                seed=1,
+            )
+        assert not termination.success
+        assert not seen_empty
+
+        # Tiny box where every second-point candidate lands outside the volume
+        tiny_box = CuboidConstraint(Lx=0.3, Ly=0.3, Lz=0.3, center=(0, 0, 0))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            with pytest.raises(PathConvergenceError):
+                hard_sphere_random_walk(
+                    termination=Termination([NumSites(5), NumAttempts(10)]),
+                    bond_length=0.5,
+                    radius=0.1,
+                    volume_constraint=tiny_box,
+                    bias=GuardBias((5, 0, 0), weight=0.9),
+                    initial_point=(0.0, 0.0, 0.0),
+                    seed=1,
+                )
+        assert not seen_empty

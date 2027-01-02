@@ -1524,6 +1524,9 @@ def hard_sphere_random_walk(
                 points=candidates, buffer=radius
             )
             candidates = candidates[is_inside_mask]
+            if len(candidates) == 0:
+                state.attempts += 1
+                continue
         existing_points = coordinates[: state.count]
         # If there is a bias, sort candidates according to the bias
         if state.bias:

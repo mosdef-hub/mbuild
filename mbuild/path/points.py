@@ -74,6 +74,8 @@ def get_second_point(state, existing_points, beads, check_path, next_step):
             points=xyzs, buffer=state.radius
         )
         xyzs = xyzs[is_inside_mask]
+        if len(xyzs) == 0:
+            return None
 
     if state.bias:
         xyzs = state.bias(candidates=xyzs, coordinates=bias_points, names=bias_beads)
@@ -210,6 +212,12 @@ def get_initial_point(state, existing_points, beads, check_path, next_step):
                 points=xyzs, buffer=state.radius
             )
             xyzs = xyzs[is_inside_mask]
+            if len(xyzs) == 0:
+                raise PathConvergenceError(
+                    f"Unable to find a starting point at {starting_xyz} "
+                    "inside the volume constraint. "
+                    "Check your `initial_point` argument."
+                )
 
         if state.bias:
             bias_coords = np.concat((existing_points, starting_xyz[None, :]))
