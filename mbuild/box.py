@@ -363,16 +363,17 @@ def _normalize_box(vectors):
             "Box vectors provided for a left-handed basis, these will be "
             "transformed into a right-handed basis automatically."
         )
+        # reversing one vector gives the same lattice in a right-handed basis
+        vectors = vectors * np.array([[1.0], [1.0], [-1.0]])
 
     # transpose to column-major for the time being
-    Q, R = np.linalg.qr(vectors.T)
+    _, R = np.linalg.qr(vectors.T)
 
-    # left or right handed: det<0 left, >0, right
-    sign = np.linalg.det(Q)
-    R = R * sign
-
-    signs = np.diag(np.diag(np.where(R < 0, -np.ones(R.shape), np.ones(R.shape))))
-    transformed_vecs = R.dot(signs)
+    # The rows of R are the x, y and z components. QR leaves their signs open:
+    # choose the axes such that the diagonal is positive. This is a rotation, it
+    # keeps the angles between the vectors.
+    signs = np.where(np.diag(R) < 0, -1.0, 1.0)
+    transformed_vecs = signs[:, np.newaxis] * R
     return _reduced_form_vectors(transformed_vecs.T)
 
 
